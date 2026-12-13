@@ -1,0 +1,41 @@
+import express from "express";
+import dotenv from "dotenv";
+dotenv.config();
+import cookieParser from "cookie-parser";
+import helmet from "helmet";
+import morgan from "morgan";
+
+import connectDB from "../../shared/db.js";
+import logger from "../../shared/logger.js";
+import { healthRoute } from "../../shared/health.js";
+import { userRateLimiter } from "../../shared/rateLimit.js";
+import { getRedis } from "../../shared/redis.js";
+import authRouter from "./routes/auth.routes.js";
+import userRouter from "./routes/user.routes.js";
+import internalRouter from "./routes/internal.routes.js";
+
+const SERVICE = "user-auth";
+const PORT = process.env.PORT || 4001;
+
+const app = express();
+app.use(express.json());
+app.use(cookieParser());
+app.use(helmet());
+app.use(morgan("dev"));
+// No CORS: the browser only ever talks to Nginx on the same origin.
+
+app.get("/health", healthRoute(SERVICE));
+
+await connectDB(SERVICE);
+await getRedis();
+// One hop: Nginx. Without this, req.ip is the gateway container for every
+// caller, so the per-address limiter keys the entire internet to one bucket.
+app.set("trust proxy", 1);
+app.use("/api", await userRateLimiter());
+
+app.use("/api/auth", authRouter);
+app.use("/api/user", userRouter);
+// Service-to-service only. Never routed by Nginx; guarded by x-internal-key.
+app.use("/internal", internalRouter);
+
+app.listen(PORT, () => logger.info(`${SERVICE} listening on ${PORT}`));
