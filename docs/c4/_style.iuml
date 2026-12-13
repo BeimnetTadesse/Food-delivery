@@ -1,0 +1,47 @@
+' C4 visual conventions, hand-rolled so the diagrams render with no network
+' access and no external library (see README.md).
+skinparam defaultFontName "Helvetica"
+skinparam defaultFontSize 12
+skinparam shadowing false
+skinparam roundcorner 8
+skinparam ArrowColor #707070
+skinparam ArrowFontSize 11
+skinparam ArrowFontColor #303030
+skinparam TitleFontSize 16
+skinparam TitleFontStyle bold
+
+skinparam rectangle {
+  BackgroundColor<<person>>     #08427B
+  BorderColor<<person>>         #052E56
+  FontColor<<person>>           #FFFFFF
+
+  BackgroundColor<<system>>     #1168BD
+  BorderColor<<system>>         #0B4884
+  FontColor<<system>>           #FFFFFF
+
+  BackgroundColor<<container>>  #438DD5
+  BorderColor<<container>>      #2E6295
+  FontColor<<container>>        #FFFFFF
+
+  BackgroundColor<<component>>  #85BBF0
+  BorderColor<<component>>      #5D82A8
+  FontColor<<component>>        #000000
+
+  BackgroundColor<<db>>         #438DD5
+  BorderColor<<db>>             #2E6295
+  FontColor<<db>>               #FFFFFF
+
+  BackgroundColor<<external>>   #999999
+  BorderColor<<external>>       #6B6B6B
+  FontColor<<external>>         #FFFFFF
+
+  BackgroundColor<<boundary>>   #FFFFFF
+  BorderColor<<boundary>>       #444444
+  FontColor<<boundary>>         #444444
+  BorderStyle<<boundary>>       dashed
+}
+skinparam database {
+  BackgroundColor #438DD5
+  BorderColor     #2E6295
+  FontColor       #FFFFFF
+}

@@ -1,0 +1,354 @@
+openapi: 3.0.3
+info:
+  title: Order and Payment Service
+  version: 1.0.0
+  description: >
+    Owns orders_db. Splits a cart across restaurants, runs sandbox payment, and
+    issues the delivery OTP. Owns no socket server: it publishes domain events
+    and tracking-dispatch delivers them (ADR-001, ADR-004).
+servers:
+  - url: http://localhost/api
+  - url: http://order-payment:4003
+
+tags: [{ name: order }, { name: internal }]
+
+paths:
+  /order/place-order:
+    post:
+      tags: [order]
+      summary: Place an order, split per restaurant
+      description: >
+        Customers only. Implements FR-10 and FR-11. Items are grouped by shop
+        into one sub-order each. Shop names, owner ids and pickup coordinates
+        are resolved in a single internal call and snapshotted onto the order.
+        With paymentMethod Online the response carries a provider order to
+        complete, and the order is not marked paid until /verify-payment.
+      security: [{ cookieAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PlaceOrderRequest' }
+      responses:
+        '201':
+          description: 'order placed (cash on delivery)'
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message: { type: string }
+                  newOrder: { $ref: '#/components/schemas/Order' }
+        '200':
+          description: 'provider order created, awaiting payment (online)'
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  orderId: { type: string }
+                  razorOrder: { $ref: '#/components/schemas/PaymentOrder' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /order/verify-payment:
+    post:
+      tags: [order]
+      summary: Confirm an online payment
+      description: >
+        Marks the order paid only if the provider reports the payment captured
+        (FR-11). Rejects a second attempt on an already-paid order.
+      security: [{ cookieAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [razorpay_payment_id, orderId]
+              properties:
+                razorpay_payment_id: { type: string }
+                orderId: { type: string }
+      responses:
+        '200': { description: payment confirmed }
+        '400': { description: 'not captured, or already paid' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /order/my-orders:
+    get:
+      tags: [order]
+      summary: The caller's orders
+      description: >
+        A customer receives their own orders. An owner receives only the
+        sub-orders belonging to their restaurant. The role is read from the
+        token claim, so this service never reads users_db.
+      security: [{ cookieAuth: [] }]
+      responses:
+        '200':
+          description: orders
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/Order' } }
+        '403': { description: 'riders use /api/track/current-order instead' }
+
+  /order/get-order-by-id/{orderId}:
+    get:
+      tags: [order]
+      summary: One order
+      security: [{ cookieAuth: [] }]
+      parameters:
+        - { name: orderId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: order
+          content: { application/json: { schema: { $ref: '#/components/schemas/Order' } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /order/update-status/{orderId}/{shopId}:
+    post:
+      tags: [order]
+      summary: Advance a sub-order's status
+      description: >
+        Owners only, and only for their own sub-order — checked against the
+        owner id snapshotted at checkout, with no call to restaurant-menu
+        (FR-12). Setting "Out for Delivery" publishes
+        `order.out_for_delivery`; dispatch then runs asynchronously in
+        tracking-dispatch, so the rider list is NOT in this response. It
+        arrives on the socket as `assignment:accepted`.
+      security: [{ cookieAuth: [] }]
+      parameters:
+        - { name: orderId, in: path, required: true, schema: { type: string } }
+        - { name: shopId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { $ref: '#/components/schemas/OrderStatus' }
+      responses:
+        '200':
+          description: updated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  shopOrder: { $ref: '#/components/schemas/ShopOrder' }
+                  assignedDeliveryBoy: { type: string, nullable: true }
+                  availableBoys:
+                    type: array
+                    items: { type: string }
+                    description: 'always empty; dispatch is asynchronous'
+                  assignment: { type: string, nullable: true }
+        '400': { description: 'invalid status' }
+        '403': { description: 'not the owner of this sub-order' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /order/send-delivery-otp:
+    post:
+      tags: [order]
+      summary: Issue the handoff code
+      description: >
+        The assigned rider only (FR-13). Six digits, expires in 5 minutes, with
+        a one-minute resend cooldown. Delivered through the notify adapter,
+        which writes to the service log in its default console mode (ADR-006).
+      security: [{ cookieAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [orderId, shopOrderId]
+              properties:
+                orderId: { type: string }
+                shopOrderId: { type: string }
+      responses:
+        '200': { description: code issued }
+        '400': { description: 'wrong state, or already delivered' }
+        '403': { description: 'not the assigned rider' }
+        '429': { description: 'resend cooldown not elapsed' }
+
+  /order/verify-delivery-otp:
+    post:
+      tags: [order]
+      summary: Confirm handoff with the code
+      description: >
+        Marks the sub-order Delivered and publishes `order.delivered`, which
+        closes the rider's assignment and shuts the order's socket room.
+      security: [{ cookieAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [orderId, shopOrderId, otp]
+              properties:
+                orderId: { type: string }
+                shopOrderId: { type: string }
+                otp: { type: string, pattern: '^[0-9]{6}$' }
+      responses:
+        '200': { description: delivered }
+        '400': { description: 'wrong, expired or missing code' }
+        '403': { description: 'not the assigned rider' }
+
+  /internal/orders/{orderId}/parties:
+    get:
+      tags: [internal]
+      summary: Who may see this order
+      description: >
+        The authorization source for socket room membership (FR-15).
+        tracking-dispatch caches the answer for 60 s.
+      security: [{ internalKey: [] }]
+      parameters:
+        - { name: orderId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: parties
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  customerId: { type: string }
+                  ownerIds: { type: array, items: { type: string } }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /internal/orders/{orderId}/summary:
+    get:
+      tags: [internal]
+      summary: Order detail for the rider's screen
+      description: Carries no customer email and no payment identifiers.
+      security: [{ internalKey: [] }]
+      parameters:
+        - { name: orderId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: summary
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  orderId: { type: string }
+                  customerId: { type: string }
+                  deliveryAddress: { $ref: '#/components/schemas/Address' }
+                  paymentMethod: { type: string, enum: [COD, Online] }
+                  paid: { type: boolean }
+                  shopOrders: { type: array, items: { $ref: '#/components/schemas/ShopOrder' } }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /health:
+    get:
+      summary: Liveness and dependency check
+      responses:
+        '200': { description: healthy }
+        '503': { description: degraded }
+
+components:
+  securitySchemes:
+    cookieAuth: { type: apiKey, in: cookie, name: token }
+    internalKey: { type: apiKey, in: header, name: x-internal-key }
+
+  schemas:
+    OrderStatus:
+      type: string
+      enum: [Pending, Preparing, Out for Delivery, Delivered]
+
+    Address:
+      type: object
+      required: [text, latitude, longitude]
+      properties:
+        text: { type: string }
+        latitude: { type: number, format: double }
+        longitude: { type: number, format: double }
+
+    PlaceOrderRequest:
+      type: object
+      required: [cartItems, paymentMethod, deliveryAddress, totalAmount]
+      properties:
+        cartItems:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [id, shop, price, quantity, name]
+            properties:
+              id: { type: string }
+              shop: { type: string }
+              name: { type: string }
+              price: { type: number, minimum: 0 }
+              quantity: { type: integer, minimum: 1 }
+        paymentMethod: { type: string, enum: [COD, Online] }
+        deliveryAddress: { $ref: '#/components/schemas/Address' }
+        totalAmount: { type: number, minimum: 0 }
+
+    ShopOrder:
+      type: object
+      description: One restaurant's half of an order (FR-10).
+      properties:
+        _id: { type: string }
+        shop: { type: string, description: 'id in menu_db; no populate across services' }
+        owner: { type: string, description: 'snapshotted at checkout (ADR-001)' }
+        shopName: { type: string, description: 'snapshot' }
+        pickup: { $ref: '#/components/schemas/GeoPoint' }
+        subtotal: { type: number }
+        status: { $ref: '#/components/schemas/OrderStatus' }
+        assignment: { type: string, nullable: true, description: 'id in tracking_db' }
+        assignedDeliveryBoy: { type: string, nullable: true }
+        deliveredAt: { type: string, format: date-time, nullable: true }
+        shopOrderItems:
+          type: array
+          items:
+            type: object
+            properties:
+              item: { type: string }
+              name: { type: string }
+              price: { type: number }
+              quantity: { type: integer }
+
+    Order:
+      type: object
+      properties:
+        _id: { type: string }
+        user: { type: string }
+        paymentMethod: { type: string, enum: [COD, Online] }
+        deliveryAddress: { $ref: '#/components/schemas/Address' }
+        totalAmount: { type: number }
+        payment: { type: boolean }
+        shopOrders: { type: array, items: { $ref: '#/components/schemas/ShopOrder' } }
+        createdAt: { type: string, format: date-time }
+
+    PaymentOrder:
+      type: object
+      description: Shape returned by the payment adapter in either mode.
+      properties:
+        id: { type: string }
+        amount: { type: integer, description: 'minor units' }
+        currency: { type: string }
+        status: { type: string }
+
+    GeoPoint:
+      type: object
+      properties:
+        type: { type: string, enum: [Point] }
+        coordinates: { type: array, items: { type: number } }
+
+    Error:
+      type: object
+      properties: { message: { type: string } }
+
+  responses:
+    BadRequest:
+      description: validation failed
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    Forbidden:
+      description: not permitted
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    NotFound:
+      description: no such resource
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }

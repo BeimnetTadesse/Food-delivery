@@ -1,0 +1,60 @@
+@startuml c4-container
+!include _style.iuml
+title C4 Level 2 — Containers\nOnline Food Delivery Platform
+
+rectangle "**Customer**\n[Person]" <<person>> as customer
+rectangle "**Restaurant owner**\n[Person]" <<person>> as owner
+rectangle "**Delivery rider**\n[Person]" <<person>> as rider
+
+rectangle "Food Delivery Platform" <<boundary>> {
+
+  rectangle "**Web client**\n[React 19, Vite, Leaflet]\n\nOne responsive SPA for all three\nroles. Same origin as the API." <<container>> as spa
+
+  rectangle "**API Gateway**\n[Nginx]\n\nThe only published port. Routes\n/api/*, upgrades WebSocket,\nround-robins across replicas.\n/internal/* is unroutable." <<container>> as gw
+
+  rectangle "**User and Auth**\n[Node.js, Express : 4001]\n\nAccounts, JWT issuance with the\nrole claim, profile" <<container>> as auth
+  rectangle "**Restaurant and Menu**\n[Node.js, Express : 4002]\n\nShops, items, search.\nCache-aside reads." <<container>> as menu
+  rectangle "**Order and Payment**\n[Node.js, Express : 4003, x2]\n\nCart, multi-restaurant splitting,\nsandbox payment, delivery OTP.\nOwns no socket server." <<container>> as order
+  rectangle "**Tracking and Dispatch**\n[Node.js, Socket.IO : 4004, x2]\n\nThe only socket server.\nPer-order rooms, scored\ndispatch, routing." <<container>> as track
+
+  database "**MongoDB**\n[MongoDB 7]\n\nusers_db · menu_db\norders_db · tracking_db\nNo service reads another's." as mongo
+  database "**Redis**\n[Redis 7]\n\nMenu cache · GEOADD rider index\npub/sub bus + socket adapter\nuser-scoped rate limits" as redis
+}
+
+rectangle "**OSRM**\n[External]\nRoad routing" <<external>> as osrm
+rectangle "**Payment / notification**\n[External]\nSandbox or simulated" <<external>> as ext
+
+customer -down-> spa : "uses [HTTPS]"
+owner    -down-> spa : "uses [HTTPS]"
+rider    -down-> spa : "uses [HTTPS]"
+spa -down-> gw : "REST + WebSocket,\nsame origin [HTTPS/WSS]"
+
+gw -down-> auth  : "/api/auth\n/api/user"
+gw -down-> menu  : "/api/shop\n/api/item"
+gw -down-> order : "/api/order"
+gw -down-> track : "/api/track\n/socket.io"
+
+order -> menu  : "GET /internal/shops\nbatched, once per checkout\n[HTTP + internal key]"
+order -> auth  : "GET /internal/users\nname and mobile only"
+track -> order : "GET /internal/orders/{id}/parties\nroom authorization"
+track -> auth  : "POST /internal/riders/{id}/position\n15 s checkpoint"
+
+auth  -down-> mongo : "users_db"
+menu  -down-> mongo : "menu_db"
+order -down-> mongo : "orders_db"
+track -down-> mongo : "tracking_db"
+
+menu  -down-> redis : "cache-aside"
+auth  -down-> redis : "rate limits"
+order -down-> redis : "publishes order.*"
+track -down-> redis : "subscribes order.*\nGEOADD · socket adapter"
+
+track -> osrm : "/route and /table [HTTP]"
+order -> ext  : "through adapters [HTTPS]"
+
+legend right
+|<#08427B>   | Person |
+|<#438DD5>   | Container |
+|<#999999>   | External |
+endlegend
+@enduml

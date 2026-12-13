@@ -1,0 +1,74 @@
+@startuml uml-seq-otp
+!include _seqstyle.iuml
+title UML 2.5 Sequence — OTP delivery handoff and room teardown (FR-13, ADR-004)
+
+actor Rider as R
+participant "Gateway" as GW
+participant "order-payment" as ORD
+database "orders_db" as ODB
+participant "user-auth" as AUTH
+participant "Notify adapter" as NOT
+actor Customer as C
+queue "Redis pub/sub" as BUS
+participant "tracking-dispatch" as TRK
+database "tracking_db" as TDB
+database "Redis" as RED
+
+== Issue the code ==
+R -> GW : POST /api/order/send-delivery-otp\n{orderId, shopOrderId}
+GW -> ORD : proxy
+ORD -> ODB : load order
+ORD -> ORD : requireRole("deliveryBoy")\nassignedDeliveryBoy == caller?
+alt not the assigned rider
+  ORD --> R : 403 Forbidden
+else already delivered
+  ORD --> R : 400
+else resent within 1 min
+  ORD --> R : 429 with seconds remaining
+else ok
+  ORD -> ORD : otp = randomInt(6 digits)\notpExpires = now + 5 min
+  ORD -> ODB : save on the sub-order
+  ORD -> AUTH : GET /internal/users?ids=<customer>
+  AUTH --> ORD : {fullName, mobile}
+  note right of NOT
+    Default mode writes the code to the
+    service log (ADR-006), so the demo
+    needs no SMS or SMTP account.
+  end note
+  ORD -> NOT : sendOtp({to, otp, purpose: "delivery"})
+  NOT --> C : one-time code
+  ORD -> BUS : publish order.status_changed {otpIssued: true}
+  ORD --> R : 200 "OTP sent"
+end
+
+== Confirm the handoff ==
+C -> R : reads the code aloud
+R -> GW : POST /api/order/verify-delivery-otp\n{orderId, shopOrderId, otp}
+GW -> ORD : proxy
+ORD -> ODB : load order
+ORD -> ORD : assigned rider? not delivered?\notp matches? not expired?
+alt any check fails
+  ORD --> R : 400 or 403
+else all pass
+  ORD -> ODB : status = Delivered\ndeliveredAt = now\nclear otp fields
+  ORD -> BUS : publish order.delivered\n{riderId, subtotal, deliveredAt}
+  ORD --> R : 200 delivered
+end
+
+BUS -> TRK : order.delivered
+TRK -> TDB : assignment -> Completed\ncompletedAt, subtotal snapshot
+note right of TDB
+  The subtotal is snapshotted here so the
+  rider's earnings view is answered from
+  tracking_db alone (FR-20).
+end note
+TRK --> C : order:delivered (into room order:<id>)
+TRK -> TRK : fetchSockets(order:<id>) -> leave
+TRK -> RED : DEL acl:order:<id>
+note over TRK
+  The room is emptied and its cached
+  authorization dropped. No further position
+  can reach it: location access is scoped to
+  the window in which it is needed (ADR-004).
+end note
+@enduml

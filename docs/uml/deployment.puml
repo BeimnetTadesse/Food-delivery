@@ -1,0 +1,105 @@
+@startuml uml-deployment
+title UML 2.5 Deployment Diagram — Docker Compose topology
+skinparam defaultFontName "Helvetica"
+skinparam shadowing false
+skinparam node {
+  BackgroundColor #F4F8FC
+  BorderColor #2E6295
+}
+skinparam component {
+  BackgroundColor #438DD5
+  BorderColor #2E6295
+  FontColor #FFFFFF
+}
+skinparam database {
+  BackgroundColor #438DD5
+  BorderColor #2E6295
+  FontColor #FFFFFF
+}
+skinparam artifact {
+  BackgroundColor #FFFFFF
+  BorderColor #777777
+}
+
+node "Client device\n<<device>>" as client {
+  component "Web browser\nChrome / Safari" as browser
+}
+
+node "Developer workstation — Docker Engine\n<<execution environment>>" as host {
+
+  node "Docker network: food-delivery_default\n<<communication path>>" as net {
+
+    node "gateway\n<<container>>\nnginx:alpine" as gw {
+      component "Nginx\npublished 80:80" as nginx
+      artifact "nginx.conf\n(read-only bind mount)" as conf
+    }
+
+    node "frontend\n<<container>>\nnode:22-alpine" as fe {
+      component "Vite dev server\n:5173" as vite
+    }
+
+    node "user-auth\n<<container>> x1" as c1 {
+      component "Node.js :4001" as s1
+    }
+    node "restaurant-menu\n<<container>> x1" as c2 {
+      component "Node.js :4002" as s2
+      artifact "public/uploads\n(local image store)" as uploads
+    }
+    node "order-payment\n<<container>> x2" as c3 {
+      component "Node.js :4003" as s3
+    }
+    node "tracking-dispatch\n<<container>> x2" as c4 {
+      component "Node.js + Socket.IO :4004" as s4
+    }
+
+    node "mongo\n<<container>>\nmongo:7" as cm {
+      database "users_db" as d1
+      database "menu_db" as d2
+      database "orders_db" as d3
+      database "tracking_db" as d4
+    }
+    node "redis\n<<container>>\nredis:7-alpine" as cr {
+      database "cache · GEO · pub/sub\n· rate limits" as rd
+    }
+    node "osrm\n<<container>>\nosrm/osrm-backend" as co {
+      component "osrm-routed --algorithm mld\n:5000" as osrmp
+      artifact "ethiopia-latest.osrm\n(bind mount ./osrm)" as pbf
+    }
+  }
+
+  artifact "mongo-data\n<<volume>>" as vol
+}
+
+browser -down-> nginx : "HTTPS / WSS\nport 80 — the only\npublished port"
+
+nginx -down-> vite : "/"
+nginx -down-> s1 : "/api/auth, /api/user"
+nginx -down-> s2 : "/api/shop, /api/item, /public"
+nginx -down-> s3 : "/api/order\nround-robin over 2"
+nginx -down-> s4 : "/api/track, /socket.io\nupgrade, round-robin over 2"
+
+s1 -down-> d1
+s2 -down-> d2
+s3 -down-> d3
+s4 -down-> d4
+
+s1 -down-> rd
+s2 -down-> rd
+s3 -down-> rd
+s4 -down-> rd
+s4 -down-> osrmp : "HTTP /route, /table"
+
+cm -down-> vol : "persists"
+
+note right of nginx
+  /internal/* has no location block,
+  so service-to-service endpoints are
+  unreachable from outside (NFR-08).
+end note
+
+note bottom of c4
+  Two replicas share room membership
+  through the Redis adapter, so no
+  ip_hash affinity is needed (ADR-002).
+end note
+@enduml

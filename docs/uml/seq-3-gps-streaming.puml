@@ -1,0 +1,81 @@
+@startuml uml-seq-gps
+!include _seqstyle.iuml
+title UML 2.5 Sequence — Authenticated GPS streaming and per-order isolation (FR-14, FR-15, FR-16, NFR-05)
+
+actor "Rider\n(assigned to order A)" as R
+actor "Customer A\n(owns order A)" as CA
+actor "Customer B\n(unrelated)" as CB
+participant "Gateway\n[Nginx]" as GW
+participant "tracking-dispatch\nreplica 1" as T1
+participant "tracking-dispatch\nreplica 2" as T2
+participant "order-payment" as ORD
+database "Redis" as R2
+database "Redis GEO" as GEO
+participant "user-auth" as AUTH
+
+== 1. Handshake authentication (FR-14) ==
+CA -> GW : WS upgrade /socket.io\nCookie: token=<jwt>
+GW -> T1 : upgrade (Upgrade/Connection headers)
+T1 -> T1 : io.use(): parse cookie, jwt.verify\nsocket.data = {userId, role}
+note right of T1
+  There is no "identity" event. The client
+  never states who it is. A missing, malformed
+  or wrongly-signed token is rejected here,
+  before any handler is reachable.
+end note
+T1 --> CA : connected, joined user:<CA>
+
+CB -> GW : WS upgrade (valid token, different user)
+GW -> T2 : upgrade
+T2 --> CB : connected, joined user:<CB>
+
+R -> GW : WS upgrade (rider token)
+GW -> T1 : upgrade
+T1 --> R : connected, joined user:<rider>
+
+== 2. Room authorization (FR-15) ==
+CA -> T1 : subscribe:order(A)
+T1 -> R2 : GET acl:order:A
+R2 --> T1 : miss
+T1 -> ORD : GET /internal/orders/A/parties
+ORD --> T1 : {customerId: CA, ownerIds: [...]}
+T1 -> R2 : SET acl:order:A EX 60
+T1 -> T1 : CA is the customer -> join order:A
+T1 --> CA : ack {ok: true}
+
+CB -> T2 : subscribe:order(A)
+T2 -> R2 : GET acl:order:A
+R2 --> T2 : {customerId: CA, ...}
+T2 -> T2 : CB is not a party -> refuse
+T2 --> CB : ack {ok: false}   **no room joined**
+
+== 3. Position streaming (FR-16, NFR-05) ==
+loop every 5 s while delivering
+  R -> T1 : location:update {latitude, longitude}
+  note right of T1
+    The rider id is read from the token.
+    A deliveryBoyId in the payload is ignored.
+  end note
+  T1 -> GEO : GEOADD riders:live lon lat <riderId>
+
+  alt first report in a 15 s window
+    T1 -> R2 : SET ckpt:<rider> NX EX 15
+    R2 --> T1 : OK
+    T1 -> AUTH : POST /internal/riders/{id}/position
+  else within the window
+    T1 -> R2 : SET ckpt:<rider> NX EX 15
+    R2 --> T1 : nil -> skip the durable write
+  end
+
+  T1 -> T1 : activeOrderIdsForRider -> [A]
+  T1 -> R2 : adapter publish to room order:A
+  R2 -> T2 : fan-out across replicas
+  T1 --> CA : rider:location {orderId: A, lat, lon}
+end
+
+note over CB
+  Customer B receives nothing.
+  Verified: 20 reports emitted,
+  0 received by an unauthorized client.
+end note
+@enduml

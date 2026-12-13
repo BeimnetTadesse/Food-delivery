@@ -1,0 +1,193 @@
+@startuml uml-class
+title UML 2.5 Class / Domain Diagram\nOne package per service — no association crosses a database boundary
+skinparam defaultFontName "Helvetica"
+skinparam shadowing false
+skinparam class {
+  BackgroundColor #FFFFFF
+  BorderColor #2E6295
+  ArrowColor #707070
+}
+skinparam packageBackgroundColor #F4F8FC
+
+package "user-auth  ·  users_db" <<Rectangle>> {
+  class User {
+    +_id : ObjectId
+    +fullName : String
+    +email : String {unique}
+    -password : String {bcrypt, select:false}
+    +mobile : String
+    +role : Role
+    -resetOtp : String
+    -otpExpires : Date
+    +location : GeoPoint
+    +isOnline : Boolean
+    --
+    +signUp()
+    +signIn() : JWT{userId, role}
+    +resetPassword()
+  }
+  enum Role {
+    user
+    owner
+    deliveryBoy
+  }
+  class GeoPoint {
+    +type : "Point"
+    +coordinates : [lon, lat]
+  }
+  User --> Role
+  User *-- GeoPoint
+}
+
+package "restaurant-menu  ·  menu_db" <<Rectangle>> {
+  class Shop {
+    +_id : ObjectId
+    +name : String
+    +image : String
+    +ownerId : ObjectId
+    +city : String
+    +state : String
+    +address : String
+    +location : GeoPoint
+  }
+  class Item {
+    +_id : ObjectId
+    +name : String
+    +image : String
+    +category : Category
+    +price : Number
+    +foodType : VegType
+    +rating : Rating
+  }
+  class Rating {
+    +average : Number
+    +userCount : Integer
+  }
+  enum Category {
+    Pizza
+    Burgers
+    ... 27 values
+  }
+  enum VegType {
+    veg
+    non-veg
+  }
+  Shop "1" *-- "0..*" Item : menu
+  Item *-- Rating
+  Item --> Category
+  Item --> VegType
+}
+
+package "order-payment  ·  orders_db" <<Rectangle>> {
+  class Order {
+    +_id : ObjectId
+    +userId : ObjectId
+    +paymentMethod : PaymentMethod
+    +deliveryAddress : Address
+    +totalAmount : Number
+    +payment : Boolean
+    +createdAt : Date
+    --
+    +place()
+    +verifyPayment()
+  }
+  class ShopOrder {
+    +_id : ObjectId
+    +shopId : ObjectId
+    +ownerId : ObjectId  <<snapshot>>
+    +shopName : String   <<snapshot>>
+    +pickup : GeoPoint   <<snapshot>>
+    +subtotal : Number
+    +status : OrderStatus
+    +assignmentId : ObjectId
+    +assignedDeliveryBoyId : ObjectId
+    -deliveryOtp : String
+    -otpExpires : Date
+    +deliveredAt : Date
+    --
+    +advanceStatus()
+    +issueOtp()
+    +verifyOtp()
+  }
+  class ShopOrderItem {
+    +itemId : ObjectId
+    +name : String
+    +price : Number
+    +quantity : Integer
+  }
+  class Address {
+    +text : String
+    +latitude : Number
+    +longitude : Number
+  }
+  enum OrderStatus {
+    Pending
+    Preparing
+    Out for Delivery
+    Delivered
+  }
+  enum PaymentMethod {
+    COD
+    Online
+  }
+  Order "1" *-- "1..*" ShopOrder : split per restaurant
+  ShopOrder "1" *-- "1..*" ShopOrderItem
+  Order *-- Address
+  ShopOrder --> OrderStatus
+  Order --> PaymentMethod
+}
+
+package "tracking-dispatch  ·  tracking_db" <<Rectangle>> {
+  class DeliveryAssignment {
+    +_id : ObjectId
+    +orderId : ObjectId
+    +shopOrderId : ObjectId {unique}
+    +shopName : String   <<snapshot>>
+    +subtotal : Number   <<snapshot>>
+    +pickup : LatLon
+    +dropoff : LatLon
+    +broadcastedTo : ObjectId[]
+    +assignedTo : ObjectId
+    +status : AssignmentStatus
+    +wave : Integer
+    +ranked : RiderScore[]
+    +acceptedAt : Date
+    +completedAt : Date
+    --
+    +claim(riderId)
+    +complete()
+  }
+  class RiderScore {
+    +riderId : ObjectId
+    +travelTimeSeconds : Integer
+    +activeOrders : Integer
+    +score : Number
+  }
+  enum AssignmentStatus {
+    BroadCasted
+    Assigned
+    Completed
+    Cancelled
+  }
+  DeliveryAssignment *-- RiderScore
+  DeliveryAssignment --> AssignmentStatus
+}
+
+note as N1
+  **Cross-boundary references**
+  Fields ending in Id hold an identifier
+  owned by another service's database.
+  They are plain ObjectIds, never Mongoose
+  refs, and are never populated across a
+  boundary (ADR-001, NFR-10).
+
+  Fields marked <<snapshot>> are copied at
+  write time so the owning service can answer
+  without a network call.
+end note
+
+User .[#999999,dashed].> Shop : <<id only>>
+Shop .[#999999,dashed].> ShopOrder : <<id only>>
+ShopOrder .[#999999,dashed].> DeliveryAssignment : <<id only>>
+N1 .. ShopOrder
+@enduml

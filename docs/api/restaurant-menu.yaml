@@ -1,0 +1,310 @@
+openapi: 3.0.3
+info:
+  title: Restaurant and Menu Service
+  version: 1.0.0
+  description: >
+    Owns menu_db (shops and items). Every read path is cache-aside in Redis
+    with a 60 s TTL, purged on write (FR-09). Contract frozen per risk R2.
+servers:
+  - url: http://localhost/api
+  - url: http://restaurant-menu:4002
+
+tags: [{ name: shop }, { name: item }, { name: internal }]
+
+paths:
+  /shop/create-edit:
+    post:
+      tags: [shop]
+      summary: Create or edit the caller's restaurant
+      description: >
+        Owners only (FR-06). One restaurant per owner: a second call edits the
+        first. Purges this shop's cache entries and its city's lists.
+      security: [{ cookieAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [name, city, state, address]
+              properties:
+                name: { type: string, minLength: 2 }
+                city: { type: string, minLength: 2 }
+                state: { type: string, minLength: 2 }
+                address: { type: string, minLength: 5 }
+                image: { type: string, format: binary, description: 'required on create' }
+      responses:
+        '201':
+          description: saved
+          content: { application/json: { schema: { $ref: '#/components/schemas/Shop' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /shop/get-my:
+    get:
+      tags: [shop]
+      summary: The caller's own restaurant with its items
+      security: [{ cookieAuth: [] }]
+      responses:
+        '200':
+          description: 'the shop, or null if the owner has not created one'
+          content: { application/json: { schema: { $ref: '#/components/schemas/Shop' } } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /shop/get-by-city/{city}:
+    get:
+      tags: [shop]
+      summary: Restaurants in a city
+      description: Public and cached under `shops:city:<city>` for 60 s (FR-08, FR-09).
+      parameters:
+        - { name: city, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 'shops, empty array when the city has none'
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/Shop' } }
+
+  /item/add-item:
+    post:
+      tags: [item]
+      summary: Add a menu item to the caller's restaurant
+      description: Owners only (FR-07). Purges `menu:shop:<id>`.
+      security: [{ cookieAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema: { $ref: '#/components/schemas/ItemWrite' }
+      responses:
+        '201':
+          description: 'the updated shop, so the owner UI refreshes in one round trip'
+          content: { application/json: { schema: { $ref: '#/components/schemas/Shop' } } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /item/edit-item/{itemId}:
+    post:
+      tags: [item]
+      summary: Edit an item
+      description: Refused with 403 if the item belongs to another restaurant.
+      security: [{ cookieAuth: [] }]
+      parameters:
+        - { name: itemId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema: { $ref: '#/components/schemas/ItemWrite' }
+      responses:
+        '200':
+          description: updated shop
+          content: { application/json: { schema: { $ref: '#/components/schemas/Shop' } } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /item/delete/{itemId}:
+    delete:
+      tags: [item]
+      summary: Delete an item
+      security: [{ cookieAuth: [] }]
+      parameters:
+        - { name: itemId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200': { description: updated shop }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /item/get-by-id/{itemId}:
+    get:
+      tags: [item]
+      summary: One item
+      parameters:
+        - { name: itemId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: item
+          content: { application/json: { schema: { $ref: '#/components/schemas/Item' } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /item/get-by-shop/{shopId}:
+    get:
+      tags: [item]
+      summary: A restaurant's menu
+      description: >
+        The hot path. Cached under `menu:shop:<id>` for 60 s and exercised by
+        the k6 load script at 200 virtual users.
+      parameters:
+        - { name: shopId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: shop and items
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  shop: { $ref: '#/components/schemas/Shop' }
+                  items: { type: array, items: { $ref: '#/components/schemas/Item' } }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /item/get-by-city/{city}:
+    get:
+      tags: [item]
+      summary: Every item available in a city
+      parameters:
+        - { name: city, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 'items, empty array when the city has none'
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/Item' } }
+
+  /item/search-items:
+    get:
+      tags: [item]
+      summary: Search items by name or category within a city
+      description: Cached under `search:<city>:<query>` for 30 s.
+      parameters:
+        - { name: query, in: query, required: true, schema: { type: string } }
+        - { name: city, in: query, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: matches
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/Item' } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+
+  /item/rating:
+    post:
+      tags: [item]
+      summary: Rate an item from 1 to 5
+      security: [{ cookieAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [itemId, rating]
+              properties:
+                itemId: { type: string }
+                rating: { type: integer, minimum: 1, maximum: 5 }
+      responses:
+        '200': { description: new average }
+        '400': { $ref: '#/components/responses/BadRequest' }
+
+  /internal/shops:
+    get:
+      tags: [internal]
+      summary: Batched shop lookup for order-payment
+      description: >
+        One call resolves every shop in a cart. order-payment snapshots the
+        returned owner id onto each sub-order so later ownership checks need no
+        network hop (ADR-001).
+      security: [{ internalKey: [] }]
+      parameters:
+        - { name: ids, in: query, required: true, schema: { type: string },
+            description: 'comma-separated shop ids' }
+      responses:
+        '200':
+          description: shops
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    _id: { type: string }
+                    name: { type: string }
+                    owner: { type: string }
+                    city: { type: string }
+                    address: { type: string }
+                    location: { $ref: '#/components/schemas/GeoPoint' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /health:
+    get:
+      summary: Liveness and dependency check
+      responses:
+        '200': { description: healthy }
+        '503': { description: degraded }
+
+components:
+  securitySchemes:
+    cookieAuth: { type: apiKey, in: cookie, name: token }
+    internalKey: { type: apiKey, in: header, name: x-internal-key }
+
+  schemas:
+    Shop:
+      type: object
+      properties:
+        _id: { type: string }
+        name: { type: string }
+        image: { type: string }
+        owner: { type: string, description: 'user id; lives in users_db, not populated here' }
+        city: { type: string }
+        state: { type: string }
+        address: { type: string }
+        location: { $ref: '#/components/schemas/GeoPoint' }
+        items: { type: array, items: { $ref: '#/components/schemas/Item' } }
+
+    Item:
+      type: object
+      properties:
+        _id: { type: string }
+        name: { type: string }
+        image: { type: string }
+        shop: { type: string }
+        category: { $ref: '#/components/schemas/Category' }
+        price: { type: number, minimum: 0 }
+        foodType: { type: string, enum: [veg, non-veg] }
+        rating:
+          type: object
+          properties:
+            average: { type: number }
+            userCount: { type: integer }
+
+    ItemWrite:
+      type: object
+      required: [name, category, foodType, price]
+      properties:
+        name: { type: string, minLength: 2 }
+        category: { $ref: '#/components/schemas/Category' }
+        foodType: { type: string, enum: [veg, non-veg] }
+        price: { type: number, minimum: 0 }
+        image: { type: string, format: binary }
+
+    Category:
+      type: string
+      enum: [Snacks, Pizza, Burgers, Sandwiches, Rolls, Biryani, North Indian,
+             South Indian, Chinese, Momos, Pasta, Salads, Desserts, Ice Cream,
+             Cakes, Beverages, Tea & Coffee, Juices, Shakes, Chicken, Vegan,
+             Pure Veg, Street Food, Healthy Food, Breakfast, Combo Meals, Other]
+
+    GeoPoint:
+      type: object
+      properties:
+        type: { type: string, enum: [Point] }
+        coordinates:
+          type: array
+          items: { type: number }
+          description: '[longitude, latitude]'
+
+    Error:
+      type: object
+      properties: { message: { type: string } }
+
+  responses:
+    BadRequest:
+      description: validation failed
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    Forbidden:
+      description: not permitted
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    NotFound:
+      description: no such resource
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }

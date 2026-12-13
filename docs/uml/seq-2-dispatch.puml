@@ -1,0 +1,69 @@
+@startuml uml-seq-dispatch
+!include _seqstyle.iuml
+title UML 2.5 Sequence — Scored rider dispatch (FR-17, ADR-005)
+
+actor "Restaurant owner" as O
+participant "order-payment" as ORD
+queue "Redis pub/sub" as BUS
+participant "tracking-dispatch" as TRK
+database "Redis GEO\nriders:live" as GEO
+participant "OSRM" as OSRM
+database "tracking_db" as TDB
+actor "Rider A\n(nearest, 1 active)" as RA
+actor "Rider B\n(further, free)" as RB
+
+O -> ORD : POST /api/order/update-status/{order}/{shop}\n{status: "Out for Delivery"}
+ORD -> ORD : ownership check against the\nsnapshotted owner id (no network call)
+ORD -> BUS : publish order.out_for_delivery\n{pickup, dropoff, items, subtotal}
+ORD --> O : 200 (availableBoys is empty:\ndispatch is asynchronous)
+
+BUS -> TRK : order.out_for_delivery
+TRK -> TDB : findOne({shopOrderId})
+note right of TDB
+  shopOrderId is uniquely indexed, so a
+  duplicated event cannot double-dispatch.
+end note
+TDB --> TRK : none
+
+TRK -> GEO : GEOSEARCH riders:live\nFROMLONLAT pickup BYRADIUS 5 km ASC
+GEO --> TRK : [riderA, riderB, ...] nearest first
+TRK -> TDB : aggregate active load per rider
+TDB --> TRK : {riderA: 1, riderB: 0}
+TRK -> TRK : drop riders at the 2-delivery cap
+
+TRK -> OSRM : GET /table/v1/driving/{coords}?sources=0
+note right of OSRM
+  One matrix call for every candidate,
+  not one /route per rider.
+end note
+OSRM --> TRK : durations [120 s, 300 s]
+
+TRK -> TRK : score = travelTime + 300 x activeOrders\nA: 120 + 300 = 420\nB: 300 + 0 = 300  -> B ranks first
+TRK -> TDB : create DeliveryAssignment\n(status BroadCasted, ranked[])
+
+TRK --> RB : assignment:offered (wave 0)
+TRK --> RA : assignment:offered (wave 0)
+
+alt a rider accepts within 20 s
+  RB -> TRK : POST /api/track/assignments/{id}/accept
+  TRK -> TDB : findOneAndUpdate\n{status: BroadCasted, broadcastedTo: riderB}\n-> {assignedTo, status: Assigned}
+  TDB --> TRK : claimed
+  note right of TRK
+    One atomic claim. If rider A taps at the
+    same moment the filter no longer matches,
+    so exactly one wins and the other gets 409.
+  end note
+  TRK -> BUS : publish assignment.accepted
+  BUS -> ORD : assignment.accepted
+  ORD -> ORD : record rider on the sub-order
+  TRK --> RB : 200 accepted
+else 20 s elapse
+  TRK -> TDB : still BroadCasted?
+  TRK -> TRK : offer wave 1 (next three)
+  note right of TRK
+    When the ranked list is exhausted, fall
+    back to a broadcast to everyone in range,
+    so a thin rider pool never dead-ends.
+  end note
+end
+@enduml

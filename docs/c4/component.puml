@@ -1,0 +1,62 @@
+@startuml c4-component
+!include _style.iuml
+title C4 Level 3 — Components\nTracking and Dispatch Service
+
+rectangle "**Web client**\n[React, Socket.IO client]" <<container>> as spa
+rectangle "**API Gateway**\n[Nginx]" <<container>> as gw
+
+rectangle "Tracking and Dispatch Service" <<boundary>> {
+  rectangle "**Socket gateway**\n[socket.js, io.use()]\n\nVerifies the JWT on the WebSocket\nupgrade. Rejects anything unsigned.\nIdentity is never client-asserted." <<component>> as handshake
+  rectangle "**Room authorization**\n[acl.js]\n\nDecides who may join order:<id>.\nRider case answered locally, customer\nand owner from the Order service,\ncached 60 s. Fails closed." <<component>> as acl
+  rectangle "**Room manager**\n[Socket.IO + Redis adapter]\n\nPer-order rooms shared across\nreplicas. No global broadcast." <<component>> as rooms
+  rectangle "**Dispatch scorer**\n[dispatch.js]\n\nRanks riders by travel time plus a\nload penalty. Offers in waves of 3\nwith a 20 s timeout, then a full\nbroadcast." <<component>> as dispatcher
+  rectangle "**Geospatial client**\n[shared/geo.js]\n\nGEOADD per report, GEOSEARCH by\n5 km radius, 15 s checkpoint throttle" <<component>> as geo
+  rectangle "**Routing client**\n[osrm.js]\n\n/table for ranking, /route for the\nmap. Caches 300 s.\nHaversine fallback." <<component>> as routing
+  rectangle "**Event handlers**\n[events.js]\n\nSubscribes to order.*, turns each\nfact into a room emit. Publishes\nassignment.accepted." <<component>> as events
+  rectangle "**Rider HTTP API**\n[track.routes.js]\n\nOffers, accept, current delivery,\ntoday's earnings, route" <<component>> as api
+  rectangle "**Assignment repository**\n[deliveryAssignment.model.js]\n\ntracking_db. Unique on shopOrderId,\nso a duplicate event cannot\ndouble-dispatch." <<component>> as model
+}
+
+database "**Redis**\nGeo index · pub/sub\nACL cache · route cache" as redis
+database "**MongoDB**\ntracking_db" as mongo
+rectangle "**Order and Payment**\n[Container]" <<external>> as order
+rectangle "**User and Auth**\n[Container]" <<external>> as auth
+rectangle "**OSRM**\n[External]" <<external>> as osrm
+
+spa -down-> gw : "WSS / HTTPS"
+gw -down-> handshake : "upgrade with\nthe auth cookie"
+gw -down-> api : "/api/track/*"
+
+handshake -> acl : "subscribe:order\nmay this client join?"
+handshake -> rooms : "join, leave, emit"
+handshake -> geo : "location:update\nrider id from the token"
+
+acl -> order : "GET /internal/orders/{id}/parties"
+acl -> redis : "ACL cache, 60 s"
+acl -> model : "rider assignment lookup"
+
+events -> redis : "subscribe order.*\npublish assignment.accepted"
+events -> dispatcher : "order.out_for_delivery"
+events -> rooms : "emit into order:<id>"
+
+dispatcher -> geo : "riders within 5 km"
+dispatcher -> routing : "travel times,\none /table call"
+dispatcher -> model : "create and advance\nthe assignment"
+dispatcher -> rooms : "assignment:offered\ninto user:<riderId>"
+
+geo -> redis : "GEOADD, GEOSEARCH,\ncheckpoint throttle"
+geo -> auth : "POST /internal/riders/{id}/position"
+rooms -> redis : "adapter pub/sub\nacross replicas"
+routing -> osrm : "/route, /table"
+routing -> redis : "route cache, 300 s"
+api -> model : "read and claim"
+api -> order : "GET /internal/orders/{id}/summary"
+api -> routing : "route for the customer map"
+model -down-> mongo
+
+legend right
+|<#85BBF0>   | Component |
+|<#438DD5>   | Container |
+|<#999999>   | Other service |
+endlegend
+@enduml

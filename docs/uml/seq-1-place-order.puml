@@ -1,0 +1,58 @@
+@startuml uml-seq-place-order
+!include _seqstyle.iuml
+title UML 2.5 Sequence — Place and pay for a multi-restaurant order (FR-10, FR-11)
+
+actor Customer as C
+participant "Web client\n[React]" as SPA
+participant "Gateway\n[Nginx]" as GW
+participant "order-payment" as ORD
+participant "restaurant-menu" as MENU
+participant "Payment adapter" as PAY
+database "orders_db" as ODB
+queue "Redis pub/sub" as BUS
+participant "tracking-dispatch" as TRK
+actor "Restaurant owner" as O
+
+C -> SPA : checkout
+SPA -> GW : POST /api/order/place-order\n{cartItems, paymentMethod,\n deliveryAddress, totalAmount}
+GW -> ORD : proxy (cookie forwarded)
+
+ORD -> ORD : verifyJwt + requireRole("user")
+ORD -> ORD : validate with zod
+ORD -> ORD : group cart items by shop
+
+note right of ORD
+  CUT 1 (ADR-001): one batched call for
+  the whole cart, not one per restaurant.
+end note
+ORD -> MENU : GET /internal/shops?ids=a,b\n[x-internal-key]
+MENU --> ORD : [{_id, name, owner, location}]
+
+alt paymentMethod = Online
+  ORD -> PAY : createPaymentOrder(totalAmount)
+  PAY --> ORD : {id, amount, currency, status}
+  ORD -> ODB : insert Order (payment=false)
+  ORD --> SPA : 200 {orderId, razorOrder}
+  SPA -> C : complete payment in the provider widget
+  C -> SPA : payment id
+  SPA -> GW : POST /api/order/verify-payment
+  GW -> ORD : proxy
+  ORD -> PAY : fetchPayment(paymentId)
+  PAY --> ORD : {status: captured}
+  ORD -> ODB : set payment=true
+else paymentMethod = COD
+  ORD -> ODB : insert Order\n(one sub-order per restaurant,\n owner + shopName + pickup snapshotted)
+end
+
+note right of ORD
+  CUT 2 (ADR-001): this service owns no
+  socket. It states the fact and returns.
+end note
+ORD -> BUS : publish order.placed
+ORD --> SPA : 201 {message, newOrder}
+SPA -> C : order confirmation
+
+BUS -> TRK : order.placed
+TRK -> TRK : for each sub-order,\nemit into user:<ownerId>
+TRK --> O : order:new\n(only that owner's sub-order)
+@enduml

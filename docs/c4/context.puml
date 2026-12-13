@@ -1,0 +1,30 @@
+@startuml c4-context
+!include _style.iuml
+title C4 Level 1 — System Context\nOnline Food Delivery Platform with Real-Time Tracking
+
+rectangle "**Customer**\n[Person]\n\nBrowses restaurants, places and pays\nfor orders, watches the delivery on a map" <<person>> as customer
+rectangle "**Restaurant owner**\n[Person]\n\nManages one restaurant and its menu,\nadvances order status" <<person>> as owner
+rectangle "**Delivery rider**\n[Person]\n\nAccepts offers, reports position,\nconfirms handoff with a one-time code" <<person>> as rider
+
+rectangle "**Food Delivery Platform**\n[Software System]\n\nFour services behind an Nginx gateway.\nServes the web client, authorizes live\nlocation per order, dispatches riders\nby road travel time." <<system>> as platform
+
+rectangle "**OSRM routing engine**\n[External, self-hosted]\n\nEthiopia extract. Road geometry\nand travel-time matrices." <<external>> as osrm
+rectangle "**Payment provider**\n[External, sandbox]\n\nRazorpay test mode. A local mock\nis the default (ADR-006)." <<external>> as payment
+rectangle "**Notification provider**\n[External]\n\nSMTP. A console sink\nis the default (ADR-006)." <<external>> as notify
+rectangle "**OpenStreetMap tiles**\n[External]\n\nBase imagery for the Leaflet map" <<external>> as osm
+
+customer --> platform : "browses, orders, tracks\n[HTTPS + WebSocket]"
+owner    --> platform : "manages menu,\nadvances orders\n[HTTPS + WebSocket]"
+rider    --> platform : "accepts offers,\nreports position\n[HTTPS + WebSocket]"
+
+platform --> osrm    : "route geometry,\ntravel-time matrix\n[HTTP]"
+platform --> payment : "creates and verifies\npayments\n[HTTPS]"
+platform --> notify  : "delivers one-time codes\n[SMTP]"
+customer --> osm     : "loads map tiles\n[HTTPS]"
+
+legend right
+|<#08427B>   | Person |
+|<#1168BD>   | System in scope |
+|<#999999>   | External system |
+endlegend
+@enduml

@@ -1,0 +1,16 @@
+skinparam defaultFontName "Helvetica"
+skinparam shadowing false
+skinparam sequenceMessageAlign center
+skinparam ParticipantBackgroundColor #438DD5
+skinparam ParticipantBorderColor #2E6295
+skinparam ParticipantFontColor #FFFFFF
+skinparam ActorBackgroundColor #08427B
+skinparam ActorFontColor #000000
+skinparam DatabaseBackgroundColor #85BBF0
+skinparam DatabaseFontColor #000000
+skinparam SequenceLifeLineBorderColor #BBBBBB
+skinparam NoteBackgroundColor #FFF6CC
+skinparam NoteBorderColor #C9B458
+skinparam QueueBackgroundColor #85BBF0
+skinparam QueueBorderColor #2E6295
+skinparam QueueFontColor #000000

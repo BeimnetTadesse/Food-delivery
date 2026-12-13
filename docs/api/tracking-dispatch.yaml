@@ -1,0 +1,226 @@
+openapi: 3.0.3
+info:
+  title: Tracking and Dispatch Service
+  version: 1.0.0
+  description: >
+    Owns tracking_db and the only socket server in the system, so every
+    real-time message is delivered from here. Runs scored dispatch and serves
+    road routes. The Socket.IO contract is in events.md; this document covers
+    the HTTP surface.
+servers:
+  - url: http://localhost/api
+  - url: http://tracking-dispatch:4004
+
+tags: [{ name: rider }, { name: tracking }]
+
+paths:
+  /track/assignments:
+    get:
+      tags: [rider]
+      summary: Delivery offers currently open to this rider
+      description: >
+        Riders only (FR-20). Answered entirely from tracking_db: the shop name,
+        items and subtotal were snapshotted from the dispatch event, so no call
+        into orders_db is needed.
+      security: [{ cookieAuth: [] }]
+      responses:
+        '200':
+          description: open offers
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/Offer' } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /track/assignments/{assignmentId}/accept:
+    post:
+      tags: [rider]
+      summary: Accept a delivery offer
+      description: >
+        One atomic claim: the update requires the assignment to still be
+        BroadCasted and this rider to be in its offer list, so two riders
+        tapping together produce exactly one winner and one 409. Refused if the
+        rider already holds two active deliveries. Publishes
+        `assignment.accepted`, which order-payment uses to record the rider.
+      security: [{ cookieAuth: [] }]
+      parameters:
+        - { name: assignmentId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: accepted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message: { type: string }
+                  assignmentId: { type: string }
+        '400': { description: 'rider already has two active deliveries' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { description: 'already taken, or not offered to you' }
+
+  /track/current-order:
+    get:
+      tags: [rider]
+      summary: The delivery this rider is carrying
+      security: [{ cookieAuth: [] }]
+      responses:
+        '200':
+          description: 'the active delivery, or null'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CurrentDelivery' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /track/today-deliveries:
+    get:
+      tags: [rider]
+      summary: Today's completed deliveries and earnings
+      description: >
+        Answered from tracking_db alone, because `order.delivered` snapshots
+        the subtotal onto the assignment when it closes.
+      security: [{ cookieAuth: [] }]
+      responses:
+        '200':
+          description: summary
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deliveries: { type: integer }
+                  earnings: { type: number }
+                  byHour:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        hour: { type: integer, minimum: 0, maximum: 23 }
+                        count: { type: integer }
+                        earnings: { type: number }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /track/route/{orderId}:
+    get:
+      tags: [tracking]
+      summary: Road route and ETA from the rider to the delivery address
+      description: >
+        Implements FR-18. Behind the same authorization as the socket room
+        (FR-15): a caller who may not join `order:<id>` gets 403 here too.
+        Cached in Redis for 300 s on coordinates rounded to four decimals.
+        When OSRM is unreachable the response still succeeds with
+        `source: haversine` and a two-point geometry (FR-19).
+      security: [{ cookieAuth: [] }]
+      parameters:
+        - { name: orderId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 'route, or null when no rider is assigned yet'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Route' }
+        '403': { description: 'not a party to this order' }
+
+  /health:
+    get:
+      summary: Liveness and dependency check
+      responses:
+        '200': { description: healthy }
+        '503': { description: degraded }
+
+components:
+  securitySchemes:
+    cookieAuth: { type: apiKey, in: cookie, name: token }
+
+  schemas:
+    LatLon:
+      type: object
+      properties:
+        lat: { type: number, format: double }
+        lon: { type: number, format: double }
+
+    Offer:
+      type: object
+      properties:
+        assignmentId: { type: string }
+        orderId: { type: string }
+        shopName: { type: string }
+        subtotal: { type: number }
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              name: { type: string }
+              price: { type: number }
+              quantity: { type: integer }
+        pickup: { $ref: '#/components/schemas/LatLon' }
+        deliveryAddress: { $ref: '#/components/schemas/Dropoff' }
+
+    Dropoff:
+      allOf:
+        - { $ref: '#/components/schemas/LatLon' }
+        - type: object
+          properties: { text: { type: string } }
+
+    CurrentDelivery:
+      type: object
+      nullable: true
+      properties:
+        _id: { type: string, description: 'order id' }
+        assignmentId: { type: string }
+        shopOrder:
+          type: object
+          properties:
+            _id: { type: string, description: 'sub-order id' }
+            shopName: { type: string }
+            subtotal: { type: number }
+            status: { type: string }
+            shopOrderItems:
+              type: array
+              items:
+                type: object
+                properties:
+                  name: { type: string }
+                  price: { type: number }
+                  quantity: { type: integer }
+        user:
+          type: object
+          description: 'name and phone only; no email ever crosses this boundary'
+          properties:
+            _id: { type: string }
+            fullName: { type: string }
+            mobile: { type: string }
+        deliveryAddress:
+          type: object
+          properties:
+            text: { type: string }
+            latitude: { type: number, format: double }
+            longitude: { type: number, format: double }
+        pickupLocation: { $ref: '#/components/schemas/LatLon' }
+        customerLocation: { $ref: '#/components/schemas/LatLon' }
+        paymentMethod: { type: string, enum: [COD, Online] }
+        status: { type: string }
+
+    Route:
+      type: object
+      nullable: true
+      properties:
+        geometry:
+          type: array
+          description: '[latitude, longitude] pairs, ready for Leaflet'
+          items: { type: array, items: { type: number } }
+        etaSeconds: { type: integer }
+        distanceMeters: { type: integer }
+        source:
+          type: string
+          enum: [osrm, haversine]
+          description: 'haversine means the estimate is approximate (FR-19)'
+
+    Error:
+      type: object
+      properties: { message: { type: string } }
+
+  responses:
+    Forbidden:
+      description: not permitted
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }

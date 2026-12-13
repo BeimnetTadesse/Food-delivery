@@ -1,0 +1,335 @@
+openapi: 3.0.3
+info:
+  title: User and Authentication Service
+  version: 1.0.0
+  description: >
+    Owns users_db. Issues the JSON Web Token that every other service verifies
+    locally. Contract frozen per risk R2; changes need the Lead Architect.
+servers:
+  - url: http://localhost/api
+    description: through the Nginx gateway
+  - url: http://user-auth:4001
+    description: inside the Compose network (internal endpoints)
+
+tags:
+  - name: auth
+  - name: user
+  - name: internal
+
+paths:
+  /auth/signup:
+    post:
+      tags: [auth]
+      summary: Register a new account
+      description: Implements FR-01. Sets the auth cookie on success.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SignUpRequest' }
+      responses:
+        '201':
+          description: registered
+          headers:
+            Set-Cookie: { schema: { type: string }, description: 'token=<jwt>; HttpOnly; SameSite=Lax' }
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message: { type: string }
+                  user: { $ref: '#/components/schemas/PublicUser' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+
+  /auth/signin:
+    post:
+      tags: [auth]
+      summary: Sign in
+      description: Implements FR-02. The issued token carries userId and role.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string, format: password }
+      responses:
+        '200':
+          description: signed in
+          headers:
+            Set-Cookie: { schema: { type: string } }
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message: { type: string }
+                  user: { $ref: '#/components/schemas/PublicUser' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+
+  /auth/signout:
+    get:
+      tags: [auth]
+      summary: Sign out
+      responses:
+        '200': { description: cookie cleared }
+
+  /auth/send-otp:
+    post:
+      tags: [auth]
+      summary: Send a password-reset code
+      description: Implements FR-04. The code expires 5 minutes after issue.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties: { email: { type: string, format: email } }
+      responses:
+        '200': { description: code issued }
+        '400': { $ref: '#/components/responses/BadRequest' }
+
+  /auth/verify-otp:
+    post:
+      tags: [auth]
+      summary: Verify a password-reset code
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, otp]
+              properties:
+                email: { type: string, format: email }
+                otp: { type: string, pattern: '^[0-9]{6}$' }
+      responses:
+        '200': { description: verified }
+        '400': { $ref: '#/components/responses/BadRequest' }
+
+  /auth/reset-password:
+    post:
+      tags: [auth]
+      summary: Set a new password after code verification
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, newPassword]
+              properties:
+                email: { type: string, format: email }
+                newPassword: { type: string, minLength: 8, maxLength: 72 }
+      responses:
+        '200': { description: password changed }
+        '400': { $ref: '#/components/responses/BadRequest' }
+
+  /user/current:
+    get:
+      tags: [user]
+      summary: The signed-in user's own profile
+      security: [{ cookieAuth: [] }]
+      responses:
+        '200':
+          description: profile
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PublicUser' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /user/update-profile:
+    put:
+      tags: [user]
+      summary: Update name and mobile
+      description: Implements FR-05.
+      security: [{ cookieAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [fullName, mobile]
+              properties:
+                fullName: { type: string, minLength: 2, maxLength: 100 }
+                mobile: { type: string, pattern: '^[0-9]{10}$' }
+      responses:
+        '200': { description: updated }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /user/change-password:
+    put:
+      tags: [user]
+      summary: Change password with the current one
+      security: [{ cookieAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [currentPassword, newPassword]
+              properties:
+                currentPassword: { type: string }
+                newPassword: { type: string, minLength: 8, maxLength: 72 }
+      responses:
+        '200': { description: changed }
+        '400': { $ref: '#/components/responses/BadRequest' }
+
+  /user/update-location:
+    post:
+      tags: [user]
+      summary: Coarse rider location fallback
+      description: >
+        Riders only. The live position lives in Redis and is checkpointed by
+        tracking-dispatch; this is the manual fallback.
+      security: [{ cookieAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [lat, lon]
+              properties:
+                lat: { type: number, format: double }
+                lon: { type: number, format: double }
+      responses:
+        '200': { description: stored }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /internal/users:
+    get:
+      tags: [internal]
+      summary: Minimal profiles for other services
+      description: >
+        Returns name, mobile and role only. No email, no password hash, no OTP
+        fields ever cross a service boundary.
+      security: [{ internalKey: [] }]
+      parameters:
+        - { name: ids, in: query, required: true, schema: { type: string },
+            description: 'comma-separated user ids' }
+      responses:
+        '200':
+          description: profiles
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    _id: { type: string }
+                    fullName: { type: string }
+                    mobile: { type: string }
+                    role: { $ref: '#/components/schemas/Role' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /internal/riders/{riderId}/position:
+    post:
+      tags: [internal]
+      summary: Durable rider position checkpoint
+      description: >
+        Written by tracking-dispatch at most once every 15 seconds per rider
+        (FR-16). Redis holds the live value; this is the cold-start copy.
+      security: [{ internalKey: [] }]
+      parameters:
+        - { name: riderId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [lon, lat]
+              properties:
+                lon: { type: number, format: double }
+                lat: { type: number, format: double }
+      responses:
+        '200': { description: stored }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /health:
+    get:
+      summary: Liveness and dependency check
+      responses:
+        '200':
+          description: healthy
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Health' }
+        '503': { description: degraded }
+
+components:
+  securitySchemes:
+    cookieAuth: { type: apiKey, in: cookie, name: token }
+    internalKey: { type: apiKey, in: header, name: x-internal-key }
+
+  schemas:
+    Role:
+      type: string
+      enum: [user, owner, deliveryBoy]
+      description: customer, restaurant owner, rider
+
+    SignUpRequest:
+      type: object
+      required: [fullName, email, password, mobile, role]
+      properties:
+        fullName: { type: string, minLength: 2, maxLength: 100 }
+        email: { type: string, format: email }
+        password: { type: string, minLength: 8, maxLength: 72 }
+        mobile: { type: string, pattern: '^[0-9]{10}$' }
+        role: { $ref: '#/components/schemas/Role' }
+
+    PublicUser:
+      type: object
+      description: Never carries password, resetOtp, otpExpires or socketId.
+      properties:
+        _id: { type: string }
+        fullName: { type: string }
+        email: { type: string, format: email }
+        mobile: { type: string }
+        role: { $ref: '#/components/schemas/Role' }
+        location: { $ref: '#/components/schemas/GeoPoint' }
+
+    GeoPoint:
+      type: object
+      properties:
+        type: { type: string, enum: [Point] }
+        coordinates:
+          type: array
+          items: { type: number }
+          minItems: 2
+          maxItems: 2
+          description: '[longitude, latitude]'
+
+    Health:
+      type: object
+      properties:
+        status: { type: string, enum: [ok, degraded] }
+        service: { type: string }
+        instance: { type: string, description: 'which replica answered' }
+        mongo: { type: string, enum: [up, down] }
+        redis: { type: string, enum: [up, down] }
+        uptimeSeconds: { type: integer }
+
+    Error:
+      type: object
+      properties: { message: { type: string } }
+
+  responses:
+    BadRequest:
+      description: validation failed
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    Unauthorized:
+      description: no token, or the token is invalid
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    Forbidden:
+      description: authenticated but not permitted
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
