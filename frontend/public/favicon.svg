@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="forkly">
+  <title>forkly</title>
+  <rect width="64" height="64" rx="15" fill="#E8613C"/>
+  <g fill="#FFFFFF">
+    <rect x="20.5" y="13" width="5"   height="16" rx="2.5"/>
+    <rect x="29.5" y="13" width="5"   height="16" rx="2.5"/>
+    <rect x="38.5" y="13" width="5"   height="16" rx="2.5"/>
+    <rect x="19"   y="27" width="26"  height="6"  rx="3"/>
+    <rect x="29"   y="31" width="6"   height="21" rx="3"/>
+  </g>
+</svg>
