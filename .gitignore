@@ -1,0 +1,14 @@
+node_modules/
+.env
+*.log
+logs/
+services/*/public/uploads/*
+!services/restaurant-menu/public/uploads/placeholder.png
+!services/restaurant-menu/public/uploads/food/
+!services/restaurant-menu/public/uploads/food/*
+services/*/public/*.png
+services/*/public/*.jpg
+osrm/*.pbf
+osrm/*.osrm*
+frontend/dist/
+.DS_Store

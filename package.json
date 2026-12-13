@@ -1,0 +1,35 @@
+{
+  "name": "food-delivery-platform",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "services/*"
+  ],
+  "scripts": {
+    "up": "docker compose up --build",
+    "up:1": "docker compose up --build --scale order-payment=1 --scale tracking-dispatch=1",
+    "up:2": "docker compose up --build --scale order-payment=2 --scale tracking-dispatch=2",
+    "down": "docker compose down",
+    "logs": "docker compose logs -f",
+    "seed": "docker compose run --rm seed",
+    "test:security": "node tests/security/order-isolation.js",
+    "test:load": "k6 run -e BASE=http://localhost tests/k6/load.js",
+    "test": "npm run test:unit",
+    "test:unit": "node tests/unit/wiring.test.js && node tests/unit/redis-layer.test.js && node tests/unit/socket-rules.test.js"
+  },
+  "dependencies": {
+    "cookie": "^1.0.2",
+    "redis": "^4.7.0",
+    "mongoose": "^8.18.1",
+    "winston": "^3.19.0",
+    "jsonwebtoken": "^9.0.2",
+    "nodemailer": "^7.0.6",
+    "express-rate-limit": "^8.2.1",
+    "rate-limit-redis": "^4.2.0"
+  },
+  "devDependencies": {
+    "nodemon": "^3.1.10",
+    "socket.io-client": "^4.8.1"
+  }
+}
