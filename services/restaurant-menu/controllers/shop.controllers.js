@@ -104,7 +104,7 @@ export const getShopByCity = async (req, res) => {
         // Cache-aside: this is a read-heavy, rarely-changing list.
         const shops = await cached(KEYS.shopsByCity(city), TTL.city, () =>
             Shop.find({
-                // Match city name ignoring case (e.g. "Delhi" = "delhi" = "DELHI")
+                // Match city name ignoring case (e.g. "Addis Ababa" = "addis ababa")
                 city: { $regex: new RegExp(`^${city}$`, "i") }
             }).populate('items').lean()
         )

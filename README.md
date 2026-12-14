@@ -1,232 +1,291 @@
-# forkly — Online Food Delivery Platform with Real-Time Tracking
+# forkly
 
-Capstone project for **SWEG5021 Software Architecture and Design**.
-Four-service microservices architecture with an Nginx API gateway, Redis-backed
-caching and geospatial dispatch, authenticated real-time tracking, OSRM road
-routing, and a containerised multi-replica deployment.
+An online food delivery platform with real-time rider tracking, built as a
+four-service microservices system.
 
-| | |
-| --- | --- |
-| Beimnet Tadesse (FTP0217/15) | Project Manager, Backend Services Lead |
-| Abel Teferi (FTP0035/15) | Lead Architect, Documentation Lead |
-| Bezawit Taye (FTP0284/15) | Frontend and Quality Assurance Lead |
-| Abraham Shimels (FTP0074/15) | Infrastructure and Containerization Lead |
+Three kinds of people use it. A **customer** browses restaurants, builds a cart
+that may span several of them, pays online or on delivery, and watches their
+rider move on a live map. A **restaurant owner** manages their menu and
+advances orders through preparation. A **rider** receives dispatch offers,
+delivers, and confirms the handoff with a one-time code.
 
-Supervisor: Dr. Hussien Seid
+Capstone project for SWEG5021 Software Architecture and Design.
 
 ---
 
-## Where the project stands
+## Architecture
 
-| Acceptance criterion (proposal §9) | State |
+Ten containers. Only the gateway publishes a port — every service is reachable
+on the private Docker network alone, so there is no route from outside to any
+of them.
+
+| Container | Role |
 | --- | --- |
-| 1. Service separation, no cross-service database coupling | **proven** |
-| 2. Tracking privacy — 0 unauthorized handshakes, 0 cross-order leaks | **proven** — 20 positions received by the authorized customer, 0 by an unauthorized one |
-| 3. Peak-load scalability — 200 VUs, p95 < 300 ms, < 1% errors | **not measured** — scripts ready, never run |
-| 4. Dispatch and routing — OSRM polylines and ETAs | **proven** — road ETA 103 s against a 90 s straight line for the same two points |
-| 5. Documentation completeness | **complete** |
+| `gateway` | Nginx: one public address, routes by path, balances replicas |
+| `user-auth` | accounts, JWT issuance with the role claim |
+| `restaurant-menu` | shops, menu, search, Redis cache |
+| `order-payment` ×2 | cart, multi-restaurant splitting, payment, OTP |
+| `tracking-dispatch` ×2 | sockets, rider positions, scored dispatch, routing |
+| `frontend` | React + Vite client for all three roles |
+| `mongo` | four separate databases, one per service |
+| `redis` | cache, geo index, event bus, rate limiting |
+| `osrm` | road routing over an Ethiopian map extract |
 
-Automated: 39 unit checks, 50 end-to-end checks across all three roles, all
-green. The stack runs. What is left is the k6 measurement, a click-through of
-the owner and rider screens, the final report and the deck.
+### Why these four services
+
+Split by **business capability**, not technical layer — so a change to ordering
+touches one service rather than three. These four earn separate boundaries
+because they behave differently under load:
+
+| Service | Load pattern | Needs |
+| --- | --- | --- |
+| user-auth | low, you sign in once | nothing special |
+| restaurant-menu | heavy reads, rare writes | caching |
+| order-payment | moderate, transactional | correctness above all |
+| tracking-dispatch | constant writes, open connections | independent scaling |
+
+### How services may communicate
+
+1. **No service opens another's database.** Four connection strings
+   (`users_db`, `menu_db`, `orders_db`, `tracking_db`); a service was never
+   given the others' addresses.
+2. **Two synchronous calls in the whole system** — `order-payment →
+   restaurant-menu` and `tracking-dispatch → order-payment`, both over
+   `/internal` endpoints that Nginx never routes and that require
+   `x-internal-key`.
+3. **One asynchronous link**: Redis pub/sub. `order-payment` publishes
+   `order.out_for_delivery` and returns; it never calls `tracking-dispatch`.
+   Switch tracking off and orders are still placed — only the live map is lost.
+4. **`io.emit(...)` appears nowhere.** Every emit targets one order's room.
+
+The test suites assert all four.
+
+### What the split cost
+
+**No joins across services.** `populate()` throws once the data is separated.
+The rule that replaces it: *snapshot facts about the past, ask for facts about
+the present.* The price a customer paid is copied onto the order and frozen;
+whether a restaurant is open is asked for when needed.
+
+**No transactions across services.** An order and its dispatch assignment
+cannot commit atomically, so event handlers are idempotent instead — a unique
+index on `shopOrderId` makes a duplicated event a no-op.
+
+**Honest trade-off:** at this scale a well-built monolith would have performed
+just as well. Services were chosen for independent scaling, failure isolation
+and parallel work, and the cost is paid in the two points above. Recorded in
+ADR-001.
+
+### Real-time tracking
+
+The JWT is verified during the Socket.IO handshake, so identity comes from a
+signed token and never from the client. Room membership is decided server-side
+and fails closed. A rider's position is taken from their session, not from the
+message payload. Rider coordinates live in a Redis geospatial index with a
+throttled MongoDB checkpoint at most once every 15 seconds. The Socket.IO Redis
+adapter shares room state across replicas, which is why no sticky sessions are
+needed.
+
+Measured: 20 positions emitted, 20 received by the authorised customer, 0 by an
+unauthorised one.
+
+### Dispatch
+
+When an order goes out for delivery, riders within 5 km are found through the
+Redis geo index, anyone already holding 2 deliveries is dropped, and the rest
+are scored:
+
+```
+score = travelTimeSeconds + 300 × activeOrders
+```
+
+Travel time is real road time from one OSRM matrix call. Offers go out in waves
+of 3 with a 20-second timeout. Acceptance is a single atomic
+`findOneAndUpdate`, so two riders tapping at once cannot both win.
 
 ---
 
-## Quick start
+## Setup
 
 You need Docker Desktop. Nothing else.
 
 ```bash
-cp .env.example .env            # set JWT_SECRET and INTERNAL_KEY to anything long
-docker compose up -d --build    # four services, Nginx, MongoDB, Redis
+cp .env.example .env            # set JWT_SECRET and INTERNAL_KEY to any long strings
+docker compose up -d --build
 docker compose run --rm seed    # 20 restaurants, 200 dishes, 100 customers, 8 riders
 ```
 
-Open **http://localhost**. Nothing else publishes a port — every service is
-reachable only on the internal network, which is the point of having a gateway.
+Open **http://localhost**. Password for all seeded accounts is `Password123`:
 
-Password for every seeded account is `Password123`:
+| Role | Email |
+| --- | --- |
+| Customer | `customer@demo.et` |
+| Owner | `owner@demo.et` |
+| Rider | `rider@demo.et` |
 
-| Role | Email | What to try |
-| --- | --- | --- |
-| Customer | `customer@demo.et` | browse, order, watch the rider on the map |
-| Restaurant owner | `owner@demo.et` | accept the order, advance it, mark a dish sold out |
-| Rider | `rider@demo.et` | go online, accept a dispatch offer, take the OTP |
+### Running the delivery flow by hand
 
-There are also `customer1..100@demo.et`, `rider1..8@demo.et` and
-`owner1..20@demo.et`. **Riders only exist for dispatch while their browser is
-open** — positions live in Redis and are written by the socket connection, so
-sign two riders in from two browser profiles to see the ranking choose between
-them.
-
-The seeder prints `LOADTEST_USER_ID`; put it in `.env` or the rate limiter will
-throttle the k6 run and hand you a wall of 429s.
-
----
-
-## Things that will waste your afternoon if you don't know them
-
-Read this section. Every line is something that already cost us hours.
-
-**A code change does nothing until you rebuild.** Only `frontend/src` and
-`index.html` are bind-mounted and hot-reload. Everything else — backend
-controllers, `nginx.conf`, Dockerfiles, anything in `public/` — lives in the
-image.
+Dispatch only offers a delivery to riders within 5 km of the restaurant, and
+the browser reports your real location — usually nowhere near the seeded data.
+So put a restaurant where you are:
 
 ```bash
-docker compose up -d --build <service>
+docker compose run --rm -e DEMO_LAT=<your lat> -e DEMO_LON=<your lon> demo
 ```
 
-**`environment:` in compose beats `env_file:`.** A variable set in a service's
-`environment:` block cannot be overridden from `.env`. If a setting seems to be
-ignored, check whether `docker-compose.yml` hardcodes it. Values that must be
-overridable are written `${VAR:-default}`.
+That creates a restaurant, a rider and a customer at one coordinate and prints
+three logins. Safe to re-run; it clears the previous run's orders.
 
-**Re-seeding invalidates live sessions.** The seeder deletes and recreates every
-user, so a browser tab left open holds a valid JWT for a user that no longer
-exists. The token still verifies — that is JWT statelessness, not a bug. Sign
-out and in again after every re-seed.
+**Each role needs its own browser profile.** Tabs in one profile share a cookie
+jar, so signing in as a second role silently replaces the first. Use a normal
+window, a private window, and a second profile.
 
-**`docker compose run --rm e2e` starts the services itself**, and they need a few
-seconds to reach MongoDB and Redis before they listen. The suite waits for
-health now; if you write another script against the stack, wait too, or you will
-get 502s and read them as broken features.
+Then: rider signs in and leaves the page open (that *is* being online) →
+customer orders → owner sets Preparing, then Out for Delivery → the offer
+reaches the rider → accept → both maps go live → rider sends the code, customer
+reads it out, rider enters it → Delivered.
 
-**Coordinates are `[longitude, latitude]`** in both Redis and MongoDB — GeoJSON
-order, the opposite of how it is said aloud. Reversed, Addis Ababa lands in the
-Indian Ocean.
+The one-time code prints to the log, not the screen:
 
-**A restaurant with no pin cannot be dispatched for.** Scored dispatch ranks
-riders by travel time to the restaurant, so order creation copies the shop's
-`location` onto the sub-order as its pickup. No pin, no origin, no ranking. The
-owner's form refuses to save without one and the service logs a warning if a
-shop ends up without one anyway.
+```bash
+docker compose logs --tail 50 order-payment | grep OTP
+```
 
-**If a value lives in two files, it will drift.** It cost us three separate
-bugs: the menu categories (now one file, `services/restaurant-menu/categories.js`,
-imported by both the model and the validator), `OSRM_URL`, and the
-frontend/backend response shapes (now pinned by the OpenAPI files in `docs/api/`).
+### Things that will waste your afternoon
+
+**A code change does nothing until you rebuild.** Only `frontend/src` and
+`index.html` hot-reload. Backend code, `nginx.conf` and anything in `public/`
+are baked into the image: `docker compose up -d --build <service>`.
+
+**`environment:` in compose beats `env_file:`.** A variable hardcoded in a
+service's `environment:` block cannot be overridden from `.env`. Anything that
+must be overridable is written `${VAR:-default}`.
+
+**Re-seeding invalidates open sessions.** Every user is recreated, so a browser
+tab holds a token for a user that no longer exists. Sign out and in again.
+
+**Coordinates are `[longitude, latitude]`** — GeoJSON order, the opposite of
+how it is said aloud.
+
+**A restaurant with no map pin cannot be dispatched for.** Order creation
+copies the shop's coordinates onto the order as its pickup point.
 
 ---
 
-## Routing (OSRM)
+## Payments
 
-Routing works without any setup — it falls back to a Haversine straight line,
-tags the response `source: "haversine"`, and the map draws a dashed line with
-the ETA labelled approximate. That is a deliberate, documented degradation
-(ADR-005), not a failure.
+`shared/payment.js` is an adapter with three implementations behind one
+interface. `PAYMENT_PROVIDER` in `.env` chooses:
 
-For real road routes, either:
+| Value | Behaviour |
+| --- | --- |
+| `mock` *(default)* | no keys, works offline, settles inline — **tested** |
+| `chapa` | Ethiopian gateway: redirects to Chapa, returns to `/payment-return`, verified server-side — **implemented, never executed** |
+| `razorpay` | from the upstream baseline, unused and untested |
 
-**A. Local graph (what the defense should use).** Self-contained, no internet
-needed at the venue:
+> The Chapa path has not been run once. No API key has been issued, so
+> `PAYMENT_PROVIDER` is still `mock` and every line of the Chapa branch is
+> unexecuted code. It is written against the documented initialize/verify
+> endpoints and it parses; that is all that can be claimed today.
+
+For Chapa, take a test secret key from dashboard.chapa.co → Settings → API (it
+starts `CHASECK_TEST-`), then set `PAYMENT_PROVIDER=chapa` and
+`CHAPA_SECRET_KEY=...` and recreate `order-payment`.
+
+The browser never asserts that payment happened — it carries only an order id,
+and the server verifies against the transaction reference it generated itself.
+Cash on delivery needs no configuration.
+
+---
+
+## Routing
+
+Routing works with no setup: it falls back to a Haversine straight line, tags
+the response `source: "haversine"`, and the map draws it dashed with the ETA
+marked approximate (ADR-005).
+
+For real road routes, build the local graph —
 
 ```bash
-./scripts/prepare-osrm.sh        # ~135 MB download, then ~30-60 min of building
+./scripts/prepare-osrm.sh        # ~135 MB download, then ~30-60 min
 docker compose restart tracking-dispatch
 ```
 
-It resumes if you interrupt it and skips steps already finished. Needs about
-4 GB free in Docker.
-
-**B. Public demo server (fine while the graph builds).** Proposal §7.1 allows
-this explicitly. One line, no code change:
-
-```bash
-echo 'OSRM_URL=https://router.project-osrm.org' >> .env
-docker compose up -d --force-recreate tracking-dispatch
-```
-
-It is a demo service whose usage policy forbids heavy use and which can be
-offline at any time, so do not point load tests at it and switch back to
-`http://osrm:5000` once the local graph exists.
-
-Either way, the proof is in the end-to-end suite: the route line reports
-`osrm` instead of `haversine`, with a longer, road-realistic ETA.
+— or set `OSRM_URL=https://router.project-osrm.org` while it builds. That
+server's usage policy forbids heavy use and it can be offline, so never point
+load tests at it.
 
 ---
 
 ## Tests
 
 ```bash
-npm install && npm test              # 39 unit checks, needs a local Redis on 6379
-docker compose run --rm e2e          # 50 end-to-end checks against the running stack
+npm install && npm test        # 39 unit checks (needs a local Redis on 6379)
+docker compose run --rm e2e    # 51 end-to-end checks against the running stack
 ```
 
-| Suite | Proves |
-| --- | --- |
-| `tests/unit/wiring.test.js` | all 38 modules load; JWT, role gate and `x-internal-key` guards behave |
-| `tests/unit/redis-layer.test.js` | cache-aside and invalidation, the GEOADD rider index, the checkpoint throttle, the OSRM fallback, the dispatch ranking formula |
-| `tests/unit/socket-rules.test.js` | the three socket rules, including "20 positions emitted, 0 received by an unauthorized client" |
-| `tests/e2e/full-flow.js` | all three roles end to end through the gateway: sign-in, browsing, ordering, splitting, dispatch, the atomic claim, live tracking isolation, OTP handoff, earnings |
-
-The negative checks are the ones that matter. A suite that only proves the happy
-path proves nothing about security, and the end-to-end suite deliberately tries
-an unauthorized room subscribe, a customer on an owner route, an unauthenticated
-request, a direct `/internal` call, a second claim on a taken assignment, and a
-wrong OTP.
-
-`tests/security/order-isolation.js` runs the isolation check on its own, for
-showing live during the defense.
-
-### Performance (acceptance criterion 3)
+The end-to-end suite drives all three roles through the gateway. The negative
+checks matter most: unauthorised room access, a customer on an owner route, a
+direct `/internal` call, a second claim on a taken assignment, a wrong code.
 
 ```bash
-brew install k6
-./tests/k6/compare.sh checkout       # ~15 min: scales order-payment 1 -> 2
-./tests/k6/compare.sh browse         # scales restaurant-menu 1 -> 2
+./tests/k6/compare.sh checkout   # scales order-payment 1 -> 2
+./tests/k6/compare.sh browse     # scales restaurant-menu 1 -> 2
 ```
 
-Runs the same scenario at one replica then two and prints requests/second, p95,
-median and error rate side by side with a verdict against NFR-02 and NFR-03.
-**The requests/second row is acceptance criterion 3** — that table belongs in
-the report.
-
-Run it on a quiet laptop with nothing else competing, and never while the OSRM
-graph is building.
-
-| Script | Path | Service it stresses |
-| --- | --- | --- |
-| `browse.js` | cached reads: city list, menu, search | `restaurant-menu` + Redis |
-| `checkout.js` | authenticated writes: place order, read own orders | `order-payment` |
-
-`checkout.js` writes tens of thousands of orders. Re-seed afterwards.
+Prints requests/second, p95, median and error rate side by side.
 
 ---
 
-## Services
+## Status
 
-| Service | Port | Database | Owns |
-| --- | --- | --- | --- |
-| `user-auth` | 4001 | `users_db` | accounts, JWT issuance with the role claim, profile |
-| `restaurant-menu` | 4002 | `menu_db` | shops, items, search, menu cache |
-| `order-payment` | 4003 | `orders_db` | cart, order splitting, sandbox payment, OTP |
-| `tracking-dispatch` | 4004 | `tracking_db` | sockets, rooms, rider positions, scored dispatch, routing |
+| Acceptance criterion | State |
+| --- | --- |
+| 1. Service separation, no cross-service database coupling | **proven** |
+| 2. Tracking privacy — 0 unauthorised handshakes, 0 cross-order leaks | **proven** — 20 received by the authorised customer, 0 by an unauthorised one |
+| 3. Peak-load scalability — 200 VUs, p95 < 300 ms, < 1% errors | **not measured** — scripts ready, never run |
+| 4. Dispatch and routing — OSRM polylines and ETAs | **proven** — road ETA 103 s against a 90 s straight line |
+| 5. Documentation completeness | **complete** |
 
-Rules that must hold, and that the examiners will probe:
+### What is verified, and how
 
-1. No service opens another service's database.
-2. The only synchronous cross-service calls are `order-payment -> restaurant-menu`
-   (`GET /internal/shops`) and `tracking-dispatch -> order-payment`
-   (`GET /internal/orders/:id/parties`) for the room ACL.
-3. The only asynchronous seam is Redis pub/sub between order-payment and
-   tracking-dispatch.
-4. `/internal/*` is never routed by Nginx and always requires `x-internal-key`.
-5. `io.emit(...)` appears nowhere. Every emit targets a room.
+**Proven by the automated suites** (39 unit + 51 end-to-end checks, all green):
+service separation with no cross-database access; JWT handshake and role gates;
+the menu cache (second read in 3 ms); order placement, multi-restaurant
+splitting and snapshotting; the dispatch offer and the atomic claim (a second
+rider gets 409); per-order room isolation (20 positions received by the
+authorised customer, 0 by an unauthorised one); OTP handoff including rejection
+of a wrong code; `/internal` unreachable through the gateway.
 
-Break one of these and the architecture claim goes with it, so they are asserted
-in the tests rather than left as good intentions.
+**Verified by hand**, in a browser, by driving all three roles: order placed →
+owner notified live with no refresh → Out for Delivery → offer reaches the
+rider → accepted → one-time code → Delivered. Real OSRM routing confirmed in
+the same run (road ETA 103 s against a 90 s straight line).
 
-### Dispatch, in one paragraph
+**Built but not yet verified** — the code exists and parses, nothing has
+exercised it:
 
-When an order goes Out for Delivery: `GEOSEARCH` finds riders within 5 km, any
-rider already holding 2 deliveries is dropped, the first 10 are scored as
-`travelTimeSeconds + 300 × activeOrders` using one OSRM `/table` call, and offers
-go out in waves of 3 with a 20-second timeout. Acceptance is a single atomic
-`findOneAndUpdate`, so two riders tapping at once cannot both win — one gets the
-delivery, the other a 409. The upstream code broadcast to everyone in radius and
-let the fastest tap win; the difference between that and this is the whole
-innovation claim.
+| Feature | Why it is unverified |
+| --- | --- |
+| Chapa payments | no API key issued; the provider has never been switched on |
+| Live rider map, owner and customer views | the handoff was tested, the map was not watched end to end |
+| Dish availability toggle, opening hours | added late, never clicked |
+| Restaurant map pin on the owner form | restaurants so far were created by the seeder, not the form |
+| Client-side role guards and the landing page session fix | written after the last manual pass |
+
+**Not measured:** k6 load testing. NFR-01 (200 virtual users), NFR-02
+(p95 < 300 ms), NFR-03 (< 1% errors) and acceptance criterion 3 all depend on
+it. The scripts are written and have never been run.
+
+### Still to do
+
+- Run both k6 comparisons and put the results in the report
+- Click through the five unverified features above
+- Get a Chapa test key and exercise the online payment path, or state plainly
+  in the report that it is implemented but unproven
+- Finish the local OSRM graph and switch `OSRM_URL` back to `http://osrm:5000`
+- Final architecture report and presentation deck
+- Defense rehearsal against the live stack
 
 ---
 
@@ -234,68 +293,13 @@ innovation claim.
 
 | | |
 | --- | --- |
-| `docs/srs/` | 20 functional and 16 non-functional requirements, ISO/IEC/IEEE 29148, with traceability |
-| `docs/api/` | four OpenAPI 3.0 contracts, 42 endpoints, plus the Redis event contract |
-| `docs/adr/` | six MADR decision records — decomposition, gateway, Redis, socket rooms, OSRM, adapters |
-| `docs/c4/` | Context, Container and Component views (`.puml` + rendered PNG) |
-| `docs/uml/` | Use Case, Class, four Sequence diagrams, Deployment |
+| `docs/srs/` | 20 functional, 16 non-functional requirements (ISO 29148) |
+| `docs/api/` | four OpenAPI contracts, 42 endpoints, plus the event contract |
+| `docs/adr/` | six decision records (MADR) |
+| `docs/c4/` | Context, Container, Component views |
+| `docs/uml/` | Use Case, Class, four Sequence, Deployment |
 
-When you change behaviour, change the contract in `docs/api/` in the same
-commit. A frontend/backend shape mismatch fails silently and blanks a page with
-no error on screen; the contracts exist so that cannot happen quietly.
+Change behaviour and change the contract in `docs/api/` in the same commit — a
+shape mismatch between frontend and backend fails silently.
 
----
-
-## What this team built
-
-The application layer builds on an open-source MERN food-ordering project, which
-the supervisor approved on the condition that the work be substantially
-customised. Licence and attribution are in [`NOTICE`](NOTICE); the architecture
-below is this team's own.
-
-Because the proposal says "from the ground up" (§3.2, §5.3, §6), the final
-report's methodology section should state the actual starting point rather than
-leave it to be discovered at the viva.
-
-| Inherited | Built by this team |
-| --- | --- |
-| Auth, shop/menu CRUD, cart, order splitting, OTP handoff | Decomposition into four independently deployable services |
-| Rider assignment by radius, first-accept-wins | Database-per-service (four logical databases) |
-| React SPA, Leaflet map, owner dashboard | Nginx API gateway with WebSocket upgrade and replica balancing |
-| | Redis: cache-aside menu cache, GEOADD rider index, cross-replica pub/sub, user-scoped rate limiting |
-| | JWT-authenticated Socket.IO handshake and per-order room isolation, replacing a global broadcast |
-| | Scored dispatch ranked by OSRM travel time and rider load |
-| | OSRM road routing and ETA, with documented Haversine fallback |
-| | Docker Compose deployment, health checks, two replicas |
-| | Restaurant coordinates and map pin, dish availability, opening hours |
-| | k6 performance evaluation, socket security tests, C4/UML/ADR documentation |
-
-The previous real-time implementation is kept at
-`services/tracking-dispatch/socket.legacy.js.REWRITE-ME` purely for the
-before/after comparison in ADR-004; remove it before submission.
-
----
-
-## Working together
-
-One repository, one history. Branch per task, pull request into `main`, another
-member reviews before merge — Appendix A of the PMP commits us to code review.
-
-| Area | Lead | Paths |
-| --- | --- | --- |
-| Backend services | Beimnet | `services/*`, `shared/*` |
-| Infrastructure | Abraham | `docker-compose.yml`, `gateway/`, `scripts/`, `osrm/` |
-| Frontend and QA | Bezawit | `frontend/`, `tests/` |
-| Architecture and docs | Abel | `docs/` |
-
-Those are leads, not fences — review each other's areas.
-
-## What is left
-
-| Task | Owner |
-| --- | --- |
-| Both k6 runs via `compare.sh`, results into the report | Bezawit |
-| Finish the local OSRM graph and switch `OSRM_URL` back | Abraham |
-| Click-through of the owner and rider screens | Bezawit, Beimnet |
-| Final architecture report and deck | Abel |
-| Defense rehearsal with the live stack | all |
+Licence and attribution for the open-source baseline: [`NOTICE`](NOTICE).

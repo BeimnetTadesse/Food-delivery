@@ -114,7 +114,7 @@ const CreateEditShop = () => {
               <FieldLabel className="font-bold text-gray-700">Shop Name</FieldLabel>
               <Input
                 type="text"
-                placeholder="Ex. The Burger Joint"
+                placeholder="Ex. Forkly Kitchen"
                 className="h-12 rounded-xl text-base bg-gray-50/50 border-gray-200 focus-visible:ring-primary/20 focus-visible:border-primary transition-all font-medium py-3"
                 onChange={(e) => setName(e.target.value)}
                 value={name}
@@ -175,7 +175,7 @@ const CreateEditShop = () => {
                 <FieldLabel className="font-bold text-gray-700">State</FieldLabel>
                 <Input
                   type="text"
-                  placeholder="Enter state"
+                  placeholder="Enter region"
                   className="h-12 rounded-xl text-base bg-gray-50/50 border-gray-200 focus-visible:ring-primary/20 focus-visible:border-primary font-medium"
                   onChange={(e) => setState(e.target.value)}
                   value={state}
@@ -188,7 +188,7 @@ const CreateEditShop = () => {
               <FieldLabel className="font-bold text-gray-700">Full Address</FieldLabel>
               <Input
                 type="text"
-                placeholder="Shop No, Street, Landmark"
+                placeholder="Street, kebele, nearest landmark"
                 className="h-12 rounded-xl text-base bg-gray-50/50 border-gray-200 focus-visible:ring-primary/20 focus-visible:border-primary font-medium"
                 onChange={(e) => setAddress(e.target.value)}
                 value={address}
