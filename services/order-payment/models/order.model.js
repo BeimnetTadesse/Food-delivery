@@ -89,11 +89,15 @@ const orderSchema = new mongoose.Schema({
         type: Boolean,
         default: false
     },
-    razorpayOrderId: {
+    // The reference WE generate and the gateway echoes back. Named for the
+    // role it plays, not for one vendor: Chapa calls it tx_ref, Razorpay
+    // calls it an order id, and the service does not care which.
+    paymentOrderId: {
         type: String,
         default: ""
     },
-    razorpayPaymentId: {
+    // What the gateway reports once the money has actually moved.
+    paymentId: {
         type: String,
         default: ""
     }

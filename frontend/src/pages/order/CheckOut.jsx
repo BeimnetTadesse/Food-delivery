@@ -156,8 +156,16 @@ const CheckOut = () => {
         dispatch(clearCart());
         toast.success(data.message || "Order Placed Successfully");
         navigate("/order-placed", { state: { order: data.newOrder } });
+      } else if (data.checkoutUrl) {
+        // Chapa is a hosted checkout: the customer leaves the app, pays on
+        // Chapa's page, and is sent back to /payment-return, which verifies
+        // the transaction server-side before the order counts as paid.
+        dispatch(clearCart());
+        window.location.href = data.checkoutUrl;
       } else {
-        openRazorpayWindow(data.orderId, data.razorOrder);
+        // No checkout URL means the mock provider: settle inline so the flow
+        // is testable with no keys and no internet.
+        await settlePayment(data.orderId);
       }
 
     } catch (error) {
@@ -169,49 +177,22 @@ const CheckOut = () => {
   };
 
 
-  // Razorpay Payment
-  const openRazorpayWindow = (orderId, razorOrder) => {
-    if (!window.Razorpay) {
-      toast.error("Payment gateway not available. Please try again.");
-      return;
-    }
-    const options = {
-      key: import.meta.env.VITE_RAZORPAY_KEY_ID,
-      amount: razorOrder.amount,
-      currency: "ETB",
-      name: "forkly",
-      description: "Food Delivery",
-      order_id: razorOrder.id,
-      handler: (response) => verifyPayment(response, orderId),
-      prefill: {
-        name: userData?.name,
-        contact: addressDetails.mobile,
-      },
-      theme: {
-        color: "#F97316"
-      }
-    };
-    const rzp = new window.Razorpay(options);
-    rzp.open();
-  };
-
-
-  // Verify Payment
-  const verifyPayment = async (response, orderId) => {
+  // Settle a payment that needs no redirect (the offline mock provider).
+  // The reference lives on the order server-side, so the browser only has to
+  // say which order to check - it cannot assert that something was paid.
+  const settlePayment = async (orderId) => {
     try {
-      const data = await orderApi.verifyPayment({
-        razorpay_payment_id: response.razorpay_payment_id,
-        orderId
-      });
+      const data = await orderApi.verifyPayment({ orderId });
       dispatch(addMyOrder(data.newOrder));
       dispatch(clearCart());
-      toast.success("Payment Successful! Order Placed.");
+      toast.success("Payment successful. Order placed.");
       navigate("/order-placed", { state: { order: data.newOrder } });
     } catch (error) {
       console.error(error);
-      toast.error("Payment verification failed");
+      toast.error(error?.response?.data?.message || "Payment verification failed");
     }
   };
+
 
   // Skeleton Loading
   if (pageLoading) {
@@ -282,7 +263,7 @@ const CheckOut = () => {
                         name="mobile"
                         value={addressDetails.mobile}
                         onChange={handleInputChange}
-                        placeholder="10-digit mobile number"
+                        placeholder="09xx xxx xxx"
                         className="pl-9 border-gray-200 focus:border-primary"
                       />
                     </div>
@@ -333,7 +314,7 @@ const CheckOut = () => {
                           name="houseNo"
                           value={addressDetails.houseNo}
                           onChange={handleInputChange}
-                          placeholder="e.g. Flat 402, Building A"
+                          placeholder="e.g. Apartment 3B, Zewditu Building"
                           className="pl-9"
                         />
                       </div>
@@ -349,7 +330,7 @@ const CheckOut = () => {
                           name="landmark"
                           value={addressDetails.landmark}
                           onChange={handleInputChange}
-                          placeholder="e.g. Near City Mall"
+                          placeholder="e.g. near Edna Mall"
                           className="pl-9"
                         />
                       </div>
@@ -433,7 +414,7 @@ const CheckOut = () => {
 
                     <div>
                       <p className="font-bold text-gray-900">Pay Online</p>
-                      <p className="text-xs text-gray-500 font-medium mt-0.5">UPI, Cards, Netbanking</p>
+                      <p className="text-xs text-gray-500 font-medium mt-0.5">telebirr, CBE Birr, cards</p>
                     </div>
                     {paymentMethod === "Online" && <div className="absolute top-4 right-4 h-4 w-4 bg-primary rounded-full ring-4 ring-orange-100" />}
                   </div>

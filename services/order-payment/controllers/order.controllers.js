@@ -9,7 +9,7 @@ import Order from "../models/order.model.js";
 import { placeOrderSchema } from "../validators.js";
 import { randomInt } from "crypto";
 import logger from "../../../shared/logger.js";
-import { createPaymentOrder, fetchPayment } from "../../../shared/payment.js";
+import { createPaymentOrder, fetchPayment, newTxRef, paymentProvider } from "../../../shared/payment.js";
 import { sendOtp } from "../../../shared/notify.js";
 import { getShops } from "../clients/menuClient.js";
 import { getUsers } from "../clients/userClient.js";
@@ -84,23 +84,76 @@ export const placeOrder = async (req, res) => {
 
         // Payment through Online
         if (paymentMethod == "Online") {
-            // Sandbox payment through the adapter: mock by default (no keys,
-            // works offline), razorpay test keys when PAYMENT_PROVIDER says so.
-            const razorOrder = await createPaymentOrder({ amount: totalAmount })
+            // Through the adapter, so this block is identical whether the
+            // gateway is Chapa, Razorpay or the offline mock.
+            const txRef = newTxRef()
 
+            // The order exists before the gateway is called, unpaid. If the
+            // customer abandons the Chapa page we still hold a record of what
+            // they tried to buy, and `payment: false` keeps it out of the
+            // kitchen until the money is confirmed.
             const newOrder = await Order.create({
                 user: req.userId,
                 paymentMethod,
                 deliveryAddress,
                 totalAmount,
                 shopOrders,
-                razorpayOrderId: razorOrder.id,
+                paymentOrderId: txRef,
                 payment: false
             })
 
+            // NOT PUBLIC_BASE_URL - that one is "/public", the prefix for served
+            // images. The gateway needs an absolute address to send a browser back to.
+            const base = process.env.APP_BASE_URL || "http://localhost"
+
+            // The gateway wants a name and a phone number for the receipt.
+            // /internal/users returns exactly that and no more - this service
+            // has no access to email addresses, which is deliberate. The
+            // address below is therefore synthetic but well-formed; a
+            // production build would collect a real one at checkout so the
+            // customer actually receives the receipt.
+            let profile = {}
+            try {
+                const [u] = await getUsers([String(req.userId)])
+                profile = u || {}
+            } catch (e) {
+                logger.warn(`Could not load profile for payment: ${e.message}`)
+            }
+            const parts = String(profile.fullName || "Forkly Customer").trim().split(/\s+/)
+
+            let gateway
+            try {
+                gateway = await createPaymentOrder({
+                    amount: totalAmount,
+                    currency: "ETB",
+                    txRef,
+                    customer: {
+                        email: `customer-${req.userId}@forkly.et`,
+                        firstName: parts[0],
+                        lastName: parts.slice(1).join(" ") || "Customer",
+                        phone: profile.mobile || deliveryAddress?.mobile,
+                    },
+                    // Where the customer's browser returns once they have paid.
+                    returnUrl: `${base}/payment-return?orderId=${newOrder._id}`,
+                })
+            } catch (err) {
+                // A gateway outage must not strand the customer with an order
+                // they cannot pay for and cannot see.
+                logger.error(`Payment init failed for order ${newOrder._id}: ${err.message}`)
+                await Order.deleteOne({ _id: newOrder._id })
+                return res.status(502).json({
+                    message: "Could not reach the payment provider. Try again, or choose cash on delivery.",
+                })
+            }
+
+            logger.info(`Payment initialised via ${paymentProvider} for order ${newOrder._id}`)
             return res.status(200).json({
-                razorOrder,
                 orderId: newOrder._id,
+                provider: paymentProvider,
+                txRef,
+                // Present for a redirect gateway such as Chapa; null for the
+                // mock, which the client settles inline.
+                checkoutUrl: gateway.checkoutUrl || null,
             })
         }
 
@@ -134,10 +187,10 @@ export const placeOrder = async (req, res) => {
 
 export const verifyPayment = async (req, res) => {
     try {
-        const { razorpay_payment_id, orderId } = req.body
+        const { orderId } = req.body
 
-        if (!razorpay_payment_id || !orderId) {
-            return res.status(400).json({ message: "Payment ID and Order ID are required" })
+        if (!orderId) {
+            return res.status(400).json({ message: "Order ID is required" })
         }
 
         const order = await Order.findById(orderId)
@@ -150,15 +203,23 @@ export const verifyPayment = async (req, res) => {
             return res.status(400).json({ message: "Order is already paid" })
         }
 
-        // Verify Payment Status from Razorpay
-        const payment = await fetchPayment(razorpay_payment_id)
+        // Always ask the gateway, never trust what the browser came back with.
+        // The reference was generated server-side when the order was created,
+        // so a customer cannot verify someone else's payment by editing a URL.
+        const reference = order.paymentOrderId
+        if (!reference) {
+            return res.status(400).json({ message: "This order has no payment reference" })
+        }
+
+        const payment = await fetchPayment(reference)
         if (!payment || payment.status !== "captured") {
-            return res.status(400).json({ message: "Payment not captured" })
+            logger.warn(`Payment not captured for order ${orderId} (ref ${reference})`)
+            return res.status(400).json({ message: "Payment not completed" })
         }
 
         // Update Order
         order.payment = true
-        order.razorpayPaymentId = razorpay_payment_id
+        order.paymentId = payment.id || reference
         await order.save()
 
         await announceOrderPlaced(order)   // owners learn about it once it is paid
