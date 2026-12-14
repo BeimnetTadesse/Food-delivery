@@ -298,8 +298,4 @@ it. The scripts are written and have never been run.
 | `docs/adr/` | six decision records (MADR) |
 | `docs/c4/` | Context, Container, Component views |
 | `docs/uml/` | Use Case, Class, four Sequence, Deployment |
-
-Change behaviour and change the contract in `docs/api/` in the same commit — a
-shape mismatch between frontend and backend fails silently.
-
-Licence and attribution for the open-source baseline: [`NOTICE`](NOTICE).
+ 
