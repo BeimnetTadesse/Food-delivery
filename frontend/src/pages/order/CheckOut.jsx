@@ -502,9 +502,9 @@ const CheckOut = () => {
                     </span>
                   </div>
 
-                  {/* ------------- GST & Restaurant Charges (5%) ------------- */}
+                  {/* ------------- VAT & restaurant charges ------------- */}
                   <div className="flex justify-between text-sm text-gray-600">
-                    <span>GST & Restaurant Charges (5%)</span>
+                    <span>VAT &amp; restaurant charges (5%)</span>
                     <span className="font-semibold text-gray-900">
                       Br {taxes}
                     </span>

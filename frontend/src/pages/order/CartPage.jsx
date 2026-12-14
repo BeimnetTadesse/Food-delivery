@@ -94,7 +94,7 @@ const CartPage = () => {
                     </span>
                   </div>
                   <div className="flex justify-between text-gray-600">
-                    <span>GST & Charges (5%)</span>
+                    <span>VAT &amp; charges (5%)</span>
                     <span className="font-semibold text-gray-900">
                       Br {taxes}
                     </span>
