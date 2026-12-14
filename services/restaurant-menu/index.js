@@ -21,7 +21,10 @@ const app = express();
 app.use(express.json());
 app.use(cookieParser());
 app.use(helmet());
-app.use(morgan("dev"));
+// Health checks run every few seconds in six containers and drowned the
+// application log: a 30-line tail held 25 lines of GET /health and none of
+// the dispatch output we were looking for.
+app.use(morgan("dev", { skip: (req) => req.path === "/health" }));
 // No CORS: the browser only ever talks to Nginx on the same origin.
 
 app.get("/health", healthRoute(SERVICE));
