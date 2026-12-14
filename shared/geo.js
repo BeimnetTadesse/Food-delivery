@@ -35,6 +35,17 @@ export const shouldCheckpoint = async (riderId, everySeconds = 15) => {
   return set === "OK";
 };
 
+// Redis pub/sub delivers every message to EVERY subscriber, so with two
+// replicas of a service both run the same handler for the same event. For a
+// read that is harmless; for dispatch it means ranking twice and offering the
+// same delivery to the same riders twice. The first replica to set this key
+// wins and handles the event; the other sees it taken and stands down.
+export const claimOnce = async (key, holdSeconds = 30) => {
+  const r = await getRedis();
+  const set = await r.set(`once:${key}`, "1", { NX: true, EX: holdSeconds });
+  return set === "OK";
+};
+
 export const haversineMeters = (a, b) => {
   const toRad = (d) => (d * Math.PI) / 180;
   const R = 6371000;

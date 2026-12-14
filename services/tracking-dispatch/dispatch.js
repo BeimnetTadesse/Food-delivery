@@ -120,7 +120,32 @@ export const dispatchOrder = async (io, evt) => {
   // second assignment for the same shop order.
   const existing = await DeliveryAssignment.findOne({ shopOrderId });
   if (existing) {
-    logger.info(`order=${orderId} already dispatched, ignoring duplicate event`);
+    // A dispatch that found nobody still writes an assignment, with an empty
+    // candidate list and nobody offered. Returning here on the next attempt
+    // stranded the order permanently: the restaurant could re-send it forever
+    // and this guard would swallow every attempt. If nothing was ever offered
+    // and nobody has accepted, rank again instead - riders come online, and
+    // the second attempt is usually the one that finds them.
+    const neverOffered =
+      existing.status === "BroadCasted" && !existing.broadcastedTo?.length;
+
+    if (!neverOffered) {
+      logger.info(`order=${orderId} already dispatched, ignoring duplicate event`);
+      return existing;
+    }
+
+    const retryRanked = await rankCandidates(pickup);
+    if (!retryRanked.length) {
+      logger.warn(`order=${orderId}: still no rider within ${SEARCH_RADIUS_KM} km`);
+      return existing;
+    }
+
+    existing.ranked = retryRanked.map(({ riderId, travelTimeSeconds, activeOrders, score }) =>
+      ({ riderId, travelTimeSeconds, activeOrders, score }));
+    await existing.save();
+    await offerWave(io, existing, retryRanked, 0);
+    scheduleNextWave(io, existing._id, retryRanked, 0);
+    logger.info(`order=${orderId} re-dispatched: ${retryRanked.length} rider(s) now in range`);
     return existing;
   }
 

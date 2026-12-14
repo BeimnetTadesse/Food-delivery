@@ -5,6 +5,7 @@ import { CHANNELS, subscribe, publish } from "../../shared/events.js";
 import DeliveryAssignment from "./models/deliveryAssignment.model.js";
 import { dispatchOrder } from "./dispatch.js";
 import { getRedis } from "../../shared/redis.js";
+import { claimOnce } from "../../shared/geo.js";
 import logger from "../../shared/logger.js";
 
 export const announceAccepted = (payload) =>
@@ -32,8 +33,12 @@ export const registerEventHandlers = async (io) => {
     io.to(`user:${evt.customerId}`).emit("order:status", evt);
   });
 
-  // Out for delivery: run the scored dispatch.
+  // Out for delivery: run the scored dispatch, on one replica only.
   await subscribe(CHANNELS.ORDER_OUT_FOR_DELIVERY, async (evt) => {
+    if (!(await claimOnce(`dispatch:${evt.shopOrderId}`))) {
+      logger.info(`order=${evt.orderId} dispatch claimed by the other replica`);
+      return;
+    }
     logger.info(`dispatching order=${evt.orderId}`);
     await dispatchOrder(io, evt);
   });
