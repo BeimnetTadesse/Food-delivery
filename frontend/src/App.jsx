@@ -18,6 +18,8 @@ import Shop from "./pages/shop/Shop"
 import LandingPage from "./pages/LandingPage"
 import ProtectedLayout from "./components/layouts/ProtectedLayout"
 import GuestFriendlyLayout from "./components/layouts/GuestFriendlyLayout"
+import RequireRole from "./components/layouts/RequireRole"
+import PaymentReturn from "./pages/order/PaymentReturn"
 import Profile from "./pages/Profile"
 import ScrollToTop from "./components/ScrollToTop"
 
@@ -60,15 +62,28 @@ const App = () => {
 
         {/* ----------- Protected Routes ----------- */}
         <Route element={<ProtectedLayout />}>
+          {/* Any signed-in role */}
           <Route path="/profile" element={<Profile />} />
-          <Route path="/create-edit-shop" element={<CreateEditShop />} />
-          <Route path="/add-item" element={<AddItem />} />
-          <Route path="/edit-item/:itemId" element={<EditItem />} />
-          <Route path="/cart" element={<CartPage />} />
-          <Route path="/checkout" element={<CheckOut />} />
-          <Route path="/order-placed" element={<OrderPlaced />} />
           <Route path="/my-orders" element={<MyOrders />} />
           <Route path="/track-order/:orderId" element={<TrackOrderPage />} />
+
+          {/* Restaurant owners only. The services enforce this too; the guard
+              is here so the interface never offers a customer a form that the
+              API would refuse. */}
+          <Route element={<RequireRole roles={["owner"]} />}>
+            <Route path="/create-edit-shop" element={<CreateEditShop />} />
+            <Route path="/add-item" element={<AddItem />} />
+            <Route path="/edit-item/:itemId" element={<EditItem />} />
+          </Route>
+
+          {/* Customers only: an owner or a rider has no cart. */}
+          <Route element={<RequireRole roles={["user"]} />}>
+            <Route path="/cart" element={<CartPage />} />
+            <Route path="/checkout" element={<CheckOut />} />
+            <Route path="/order-placed" element={<OrderPlaced />} />
+            {/* Chapa sends the customer back here after their payment. */}
+            <Route path="/payment-return" element={<PaymentReturn />} />
+          </Route>
         </Route>
       </Routes>
     </>

@@ -1,4 +1,5 @@
 import { useNavigate } from "react-router-dom";
+import { useSelector } from "react-redux";
 import {
   MapPin, Search, Star, Check, ShoppingBag, Clock, Bike, UtensilsCrossed,
   ArrowRight, ShieldCheck,
@@ -18,6 +19,15 @@ const CREAM = "#FDFBF7";    // page background
 
 const LandingPage = () => {
   const navigate = useNavigate();
+  const { userData } = useSelector((state) => state.user);
+
+  // Every call to action used to send people to /signin, but that route
+  // redirects an already-signed-in visitor to /home - so an owner who came
+  // back to the landing page and pressed "Sign in" landed on the owner
+  // dashboard instead. Signed in, the buttons go straight where the person
+  // actually wants to be.
+  const enter = () => navigate(userData ? "/home" : "/signin");
+  const signedIn = Boolean(userData);
 
   const popularDishes = [
     { name: "Doro Wat", shop: "Addis Kitchen", price: "Br 480", image: InjeraWot, rating: 4.8, time: "25–35 min" },
@@ -54,16 +64,16 @@ const LandingPage = () => {
           <div className="flex items-center gap-3">
             <button
               aria-label="Cart"
-              onClick={() => navigate("/signin")}
+              onClick={enter}
               className="grid place-items-center size-10 rounded-full border border-black/10 text-[#0E3B2E] hover:bg-black/5 transition-colors"
             >
               <ShoppingBag size={18} />
             </button>
             <Button
-              onClick={() => navigate("/signin")}
+              onClick={enter}
               className="rounded-full px-6 h-10 bg-[#0E3B2E] hover:bg-[#15523f] text-white font-semibold"
             >
-              Sign in
+              {signedIn ? "Go to app" : "Sign in"}
             </Button>
           </div>
         </nav>
@@ -96,12 +106,12 @@ const LandingPage = () => {
                 <input
                   type="text"
                   placeholder="Search restaurants or cuisines"
-                  onFocus={() => navigate("/signin")}
+                  onFocus={enter}
                   className="w-full bg-transparent outline-none text-[15px] text-[#0E3B2E] placeholder:text-slate-400 py-3"
                 />
               </div>
               <Button
-                onClick={() => navigate("/signin")}
+                onClick={enter}
                 className="rounded-xl h-12 px-6 bg-[#E8613C] hover:bg-[#d2502c] text-white font-semibold shrink-0"
               >
                 <Search size={16} className="mr-1" /> Search
@@ -173,7 +183,7 @@ const LandingPage = () => {
           {categories.slice(1, 13).map((c) => (
             <button
               key={c.category}
-              onClick={() => navigate("/signin")}
+              onClick={enter}
               className="shrink-0 w-[132px] text-left group"
             >
               <div className="h-[104px] w-full rounded-2xl overflow-hidden bg-white shadow-sm">
@@ -199,7 +209,7 @@ const LandingPage = () => {
             </h2>
           </div>
           <button
-            onClick={() => navigate("/signin")}
+            onClick={enter}
             className="hidden sm:flex items-center gap-1.5 text-sm font-semibold text-[#0E3B2E] hover:text-[#E8613C] transition-colors"
           >
             See all <ArrowRight size={15} />
@@ -222,7 +232,7 @@ const LandingPage = () => {
                 <div className="mt-4 flex items-center justify-between">
                   <span className="font-extrabold text-[#0E3B2E]">{d.price}</span>
                   <button
-                    onClick={() => navigate("/signin")}
+                    onClick={enter}
                     aria-label={`Add ${d.name}`}
                     className="grid place-items-center size-9 rounded-full bg-[#0E3B2E] text-white hover:bg-[#15523f] transition-colors text-xl leading-none pb-0.5"
                   >
@@ -288,13 +298,13 @@ const LandingPage = () => {
           </p>
           <div className="mt-8 flex flex-wrap gap-3 justify-center">
             <Button
-              onClick={() => navigate("/signup")}
+              onClick={() => navigate(signedIn ? "/home" : "/signup")}
               className="rounded-full h-12 px-8 bg-white text-[#0E3B2E] hover:bg-white/90 font-bold"
             >
               Create an account
             </Button>
             <Button
-              onClick={() => navigate("/signin")}
+              onClick={enter}
               variant="outline"
               className="rounded-full h-12 px-8 bg-transparent border-white/60 text-white hover:bg-white/10 hover:text-white font-bold"
             >
