@@ -4,6 +4,13 @@ import orderApi from "../api/orderApi";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import DeliveryBoyTracking from "./DeliveryBoyTracking";
+import { cn } from "@/lib/utils";
+
+// What the rider earns per completed delivery. Matches the Br 40 delivery
+// fee the customer is charged at checkout. This was referenced in the offer
+// card but never defined, so the dashboard crashed the moment a rider was
+// actually offered a delivery - the one path no automated test renders.
+const ratePerDelivery = 40;
 import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -50,6 +57,11 @@ const DeliveryBoy = () => {
   const [showOtpBox, setShowOtpBox] = useState(false);
   const [otp, setOtp] = useState("");
   const [deliveryBoyLocation, setDeliveryBoyLocation] = useState(null);
+  // A rider who is not reporting a position cannot be dispatched to, and until
+  // now that failed silently: the geolocation error went to console.error and
+  // the page looked normal. These two make the state visible on screen.
+  const [locationError, setLocationError] = useState(null);
+  const [lastSentAt, setLastSentAt] = useState(null);
   const [todayStats, setTodayStats] = useState({ deliveries: 0, earnings: 0, byHour: [] });
   const [loading, setLoading] = useState(false);
   const [activeTab, setActiveTab] = useState("dashboard");
@@ -168,6 +180,8 @@ const DeliveryBoy = () => {
           const { latitude, longitude } = position.coords;
           setDeliveryBoyLocation({ lat: latitude, lon: longitude });
 
+          setLocationError(null);
+
           const now = Date.now();
           if (now - lastSent < MIN_INTERVAL_MS) return;
           lastSent = now;
@@ -175,10 +189,22 @@ const DeliveryBoy = () => {
           // No rider id in the payload: the server takes it from the JWT on
           // the handshake, so a spoofed id is impossible. (ADR-004)
           socket.emit("location:update", { latitude, longitude });
+          setLastSentAt(now);
         },
-        (error) => console.error(error),
+        (error) => {
+          console.error(error);
+          const reason =
+            error.code === error.PERMISSION_DENIED
+              ? "Location permission is blocked for this site"
+              : error.code === error.POSITION_UNAVAILABLE
+              ? "No position available from this device"
+              : "Location request timed out";
+          setLocationError(reason);
+        },
         { enableHighAccuracy: true }
       );
+    } else {
+      setLocationError("This browser cannot report a location");
     }
     return () => {
       if (watchId) navigator.geolocation.clearWatch(watchId);
@@ -214,13 +240,31 @@ const DeliveryBoy = () => {
             </p>
           </div>
           {/* ------ Location ------ */}
-          {deliveryBoyLocation && (
+          {locationError ? (
+            <div className="flex items-center gap-2 text-xs font-medium text-red-700 bg-red-50 px-4 py-2 rounded-full border border-red-200">
+              <Navigation className="w-4 h-4 text-red-500" />
+              <span>Not reachable for orders — {locationError}</span>
+            </div>
+          ) : deliveryBoyLocation ? (
             <div className="flex items-center gap-2 text-xs text-muted-foreground bg-white px-4 py-2 rounded-full border shadow-sm">
               <Navigation className="w-4 h-4 text-orange-500" />
               <span>
                 Lat: {deliveryBoyLocation.lat.toFixed(4)} • Lon:{" "}
                 {deliveryBoyLocation.lon.toFixed(4)}
               </span>
+              <span
+                className={cn(
+                  "ml-1 rounded-full px-2 py-0.5 text-[10px] font-semibold",
+                  lastSentAt ? "bg-green-100 text-green-700" : "bg-amber-100 text-amber-700"
+                )}
+              >
+                {lastSentAt ? "reporting" : "connecting…"}
+              </span>
+            </div>
+          ) : (
+            <div className="flex items-center gap-2 text-xs font-medium text-amber-700 bg-amber-50 px-4 py-2 rounded-full border border-amber-200">
+              <Navigation className="w-4 h-4 text-amber-500" />
+              <span>Waiting for a location fix…</span>
             </div>
           )}
         </div>
@@ -410,7 +454,7 @@ const DeliveryBoy = () => {
                           <Badge className="bg-orange-500 text-white hover:bg-orange-600 border-none px-3 py-1 shadow-lg shadow-orange-900/20">In Progress</Badge>
                           <span className="font-mono text-xs opacity-60 bg-white/10 px-2 py-1 rounded">ID: #{currentOrder._id.slice(-9).toUpperCase()}</span>
                         </div>
-                        <h2 className="text-xl md:text-2xl font-bold tracking-tight truncate pr-4">Partner Shop</h2>
+                        <h2 className="text-xl md:text-2xl font-bold tracking-tight truncate pr-4">{currentOrder.shopOrder.shopName || "Partner shop"}</h2>
                         <p className="text-slate-300 text-sm mt-2 flex items-center gap-2 font-medium">
                           <Package className="w-4 h-4" />
                           {currentOrder.shopOrder.shopOrderItems.length} items to deliver
@@ -428,7 +472,7 @@ const DeliveryBoy = () => {
                           <div className="relative">
                             <span className="absolute -left-[31px] top-1 bg-white border-4 border-slate-200 w-4 h-4 rounded-full ring-4 ring-white"></span>
                             <div className="space-y-1">
-                              <p className="text-xs font-bold text-slate-400 uppercase tracking-wide">Pickup From Partner Shop</p>
+                              <p className="text-xs font-bold text-slate-400 uppercase tracking-wide">Pickup from {currentOrder.shopOrder.shopName || "the restaurant"}</p>
                               <Dialog>
                                 <DialogTrigger asChild>
                                   <Button variant="link" className="h-auto p-0 text-orange-600 text-xs font-semibold hover:no-underline flex items-center gap-1 group">
