@@ -3,7 +3,9 @@ import { MdPhone, MdLocationOn, MdAccessTime, MdKeyboardArrowDown } from "react-
 import { useDispatch } from "react-redux";
 import { updateOrderStatus } from "../redux/userSlice";
 import { toast } from "sonner";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useSocket } from "../context/SocketContext";
+import DeliveryBoyTracking from "./DeliveryBoyTracking";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -16,8 +18,10 @@ import { cn } from "@/lib/utils";
 
 const OwnerOrderCard = ({ data }) => {
   const dispatch = useDispatch();
+  const { socket, subscribeToOrder, unsubscribeFromOrder } = useSocket();
   const [availableBoys, setAvailableBoys] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [riderPosition, setRiderPosition] = useState(null);
 
   const handleUpdateStatus = async (value) => {
     const orderId = data._id;
@@ -61,6 +65,44 @@ const OwnerOrderCard = ({ data }) => {
   };
 
   const currentStatus = data.shopOrders.status || "Pending";
+
+  // The owner may watch the rider on this order - the server already allows it
+  // (the room ACL admits the customer, the sub-order's owner and the assigned
+  // rider), there was simply no map on this side. Joining is authorized
+  // server-side, so an owner asking for somebody else's order receives nothing.
+  const isLive = ["Out for Delivery", "Assigned"].includes(currentStatus);
+  const orderId = data._id;
+
+  useEffect(() => {
+    if (!socket || !isLive || !orderId) return;
+
+    let active = true;
+    const join = async () => {
+      const ack = await subscribeToOrder(orderId);
+      if (!active || !ack?.ok) return;
+    };
+    if (socket.connected) join();
+    socket.on("connect", join);
+
+    const onRiderLocation = ({ orderId: id, latitude, longitude }) => {
+      if (id !== orderId) return;
+      setRiderPosition({ lat: latitude, lon: longitude });
+    };
+    const onDelivered = ({ orderId: id }) => {
+      if (id === orderId) setRiderPosition(null);
+    };
+
+    socket.on("rider:location", onRiderLocation);
+    socket.on("order:delivered", onDelivered);
+
+    return () => {
+      active = false;
+      socket.off("connect", join);
+      socket.off("rider:location", onRiderLocation);
+      socket.off("order:delivered", onDelivered);
+      unsubscribeFromOrder(orderId);
+    };
+  }, [socket, isLive, orderId, subscribeToOrder, unsubscribeFromOrder]);
   const statusStyle = statusConfig[currentStatus] || statusConfig["Pending"];
 
   return (
@@ -315,6 +357,36 @@ const OwnerOrderCard = ({ data }) => {
                 </div>
               )}
             </div>
+
+            {/* --------- Live rider map --------- */}
+            {riderPosition && (
+              <div className="mt-4">
+                <div className="flex items-center gap-2 mb-2">
+                  <span className="relative flex h-2.5 w-2.5">
+                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-green-500 opacity-75" />
+                    <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-green-500" />
+                  </span>
+                  <p className="text-white text-sm font-bold">Live rider location</p>
+                </div>
+                <div className="h-[320px] w-full overflow-hidden rounded-xl border border-white/10">
+                  <DeliveryBoyTracking
+                    data={{
+                      deliveryBoyLocation: riderPosition,
+                      customerLocation: {
+                        lat: data?.deliveryAddress?.latitude,
+                        lon: data?.deliveryAddress?.longitude,
+                      },
+                    }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {isLive && !riderPosition && (
+              <p className="text-slate-500 text-xs italic mt-3">
+                The map appears once the rider accepts and starts reporting a position.
+              </p>
+            )}
           </div>
         )}
       </CardContent>
