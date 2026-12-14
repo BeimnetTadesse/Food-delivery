@@ -125,6 +125,20 @@ services:
       MONGO_HOST: mongo
     depends_on: [mongo]
 
+  # One-off hand-test scenario: docker compose run --rm demo
+  # Places a restaurant, a rider and a customer at one coordinate so the 5 km
+  # dispatch radius can actually fire during a manual walkthrough.
+  demo:
+    profiles: ["tools"]
+    build: { context: ., dockerfile: services/user-auth/Dockerfile }
+    working_dir: /app
+    volumes: ["./scripts:/app/scripts"]
+    entrypoint: ["node", "/app/scripts/demo.js"]
+    environment:
+      MONGO_HOST: mongo
+      REDIS_URL: redis://redis:6379
+    depends_on: [mongo, redis]
+
   # One-off end-to-end test: docker compose run --rm e2e
   # Built from the frontend image because it already carries socket.io-client.
   # Runs inside the network, so it can reach /internal endpoints the gateway
